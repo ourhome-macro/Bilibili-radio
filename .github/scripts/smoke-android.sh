@@ -59,10 +59,15 @@ adb shell am start -W -n "$package/.MainActivity"
 check_screen() {
   local name=$1 expected=$2
   for attempt in {1..5}; do
-    if adb shell uiautomator dump /sdcard/radio.xml && adb exec-out cat /sdcard/radio.xml > "$out/$name.xml" &&
-      grep -Fq "package=\"$package\"" "$out/$name.xml" && grep -Fq "$expected" "$out/$name.xml"; then
-      adb exec-out screencap -p > "$out/$name.png"
-      return 0
+    if adb shell uiautomator dump /sdcard/radio.xml && adb exec-out cat /sdcard/radio.xml > "$out/$name.xml"; then
+      if grep -Fq "text=\"Quickstep isn't responding\"" "$out/$name.xml" && grep -Fq 'resource-id="android:id/aerr_wait"' "$out/$name.xml"; then
+        echo 'Android launcher stalled during emulator boot. Waiting for Quickstep.'
+        adb exec-out screencap -p > "$out/launcher-dialog.png"
+        tap "$name" 'android:id/aerr_wait'
+      elif grep -Fq "package=\"$package\"" "$out/$name.xml" && grep -Fq "$expected" "$out/$name.xml"; then
+        adb exec-out screencap -p > "$out/$name.png"
+        return 0
+      fi
     fi
     sleep 1
   done
@@ -75,7 +80,7 @@ tap() {
 import re, subprocess, sys, xml.etree.ElementTree as xml
 target = sys.argv[2]
 for node in xml.parse(sys.argv[1]).iter('node'):
-    if target in (node.get('text'), node.get('class'), node.get('content-desc')):
+    if target in (node.get('text'), node.get('class'), node.get('content-desc'), node.get('resource-id')):
         left, top, right, bottom = map(int, re.findall(r'\d+', node.get('bounds')))
         subprocess.run(['adb', 'shell', 'input', 'tap', str((left + right) // 2), str((top + bottom) // 2)], check=True)
         break
