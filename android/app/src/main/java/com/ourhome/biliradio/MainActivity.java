@@ -2,12 +2,14 @@ package com.ourhome.biliradio;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
@@ -35,7 +37,9 @@ import androidx.media3.common.util.UnstableApi;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -44,7 +48,7 @@ import java.util.function.Consumer;
 @UnstableApi
 public final class MainActivity extends Activity implements Player.Listener {
     private enum Tab {
-        SEARCH("搜索"), QUEUE("队列"), LIKES("喜欢"), RECENT("最近"), CLOUD("B 站收藏");
+        SEARCH("首页"), UPS("UP 主"), QUEUE("队列"), LIKES("喜欢"), RECENT("最近"), CLOUD("B 站收藏");
         final String label;
         Tab(String label) { this.label = label; }
     }
@@ -53,6 +57,11 @@ public final class MainActivity extends Activity implements Player.Listener {
         Tab tab = Tab.SEARCH;
         String input = "";
         String keyword = "";
+        String creatorInput = "", creatorKeyword = "";
+        final List<UpProfile> creators = new ArrayList<>();
+        int creatorPage;
+        boolean moreCreators;
+        UpPage up;
         final List<BiliData.Video> search = new ArrayList<>();
         final List<BiliData.Video> favorites = new ArrayList<>();
         List<BiliData.Folder> folders = Collections.emptyList();
@@ -67,11 +76,12 @@ public final class MainActivity extends Activity implements Player.Listener {
             favorites.clear();
             folderPage = 0;
             moreFavorites = false;
-            if (tab == Tab.CLOUD) parts = null;
+            if (tab == Tab.CLOUD && up == null) parts = null;
         }
     }
 
     private final ExecutorService workers = Executors.newFixedThreadPool(3);
+    private RadioSettings settings;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Covers covers = new Covers();
     private final Button[] tabs = new Button[Tab.values().length];
@@ -80,7 +90,8 @@ public final class MainActivity extends Activity implements Player.Listener {
     private Ui ui;
     private Button account, more;
     private EditText query;
-    private LinearLayout heading, empty;
+    private LinearLayout header, heading, intro, empty;
+    private HorizontalScrollView tabRail;
     private ListView list;
     private ScrollView message;
     private RadioAdapter adapter;
@@ -117,16 +128,21 @@ public final class MainActivity extends Activity implements Player.Listener {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         ui = new Ui(this);
+        settings = new RadioSettings(this, workers);
         library = new Library(this);
         browser = getLastNonConfigurationInstance() instanceof Browser retained ? retained : new Browser();
         LinearLayout root = ui.root();
         LinearLayout body = ui.column();
-        ui.pad(body, 14, 6);
+        ui.pad(body, 14, 5);
         root.addView(body, Ui.remaining());
-        createHeader(body);
+        header = ui.column();
+        createHeader(header);
+        body.addView(header);
         heading = ui.row();
-        ui.pad(heading, 4, 4);
+        ui.pad(heading, 2, 3);
         body.addView(heading);
+        intro = ui.column();
+        body.addView(intro);
         list = new ListView(this);
         list.setDivider(new ColorDrawable(Color.TRANSPARENT));
         list.setDividerHeight(ui.dp(6));
@@ -136,54 +152,68 @@ public final class MainActivity extends Activity implements Player.Listener {
         footer.addView(more, Ui.FILL, Ui.WRAP);
         list.addFooterView(footer, null, false);
         adapter = new RadioAdapter(ui, covers, library, this::options);
+        adapter.setOwnerAction(this::openOwner);
         list.setAdapter(adapter);
         list.setOnItemClickListener((parent, view, position, id) -> open(position));
         body.addView(list, Ui.remaining());
         message = new ScrollView(this);
         empty = ui.column();
         empty.setGravity(Gravity.CENTER_HORIZONTAL);
-        ui.pad(empty, 10, 16);
+        message.setVerticalScrollBarEnabled(false);
         message.addView(empty);
         body.addView(message, Ui.remaining());
         panel = new PlayerPanel(this, ui, library, covers, () -> switchTo(Tab.QUEUE), this::refreshLocal);
+        panel.setOwnerAction(this::openOwner);
         LinearLayout.LayoutParams panelParams = new LinearLayout.LayoutParams(Ui.FILL, Ui.WRAP);
         if (getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE
-                && getResources().getConfiguration().screenWidthDp >= 650) {
+                && getResources().getConfiguration().screenWidthDp >= 580) {
             root.setOrientation(LinearLayout.HORIZONTAL);
             body.setLayoutParams(new LinearLayout.LayoutParams(0, Ui.FILL, 1));
-            panelParams.width = ui.dp(304);
+            panelParams.width = ui.dp(Math.min(320, getResources().getConfiguration().screenWidthDp / 2 - 22));
             panelParams.gravity = Gravity.CENTER_VERTICAL;
         }
         panelParams.setMargins(ui.dp(10), 0, ui.dp(10), ui.dp(8));
         root.addView(panel.view, panelParams);
-        query.setText(browser.input);
+        query.setText(browser.tab == Tab.UPS ? browser.creatorInput : browser.input);
         render();
+        if (browser.up != null && browser.parts == null && browser.up.page == 0 && browser.up.error.isEmpty()) nextPage();
         if (state == null) acceptShare(getIntent());
         checkAccount(false);
+        if (state == null) settings.onLaunch();
     }
 
     private void createHeader(LinearLayout body) {
         LinearLayout brand = ui.row();
         ui.pad(brand, 2, 5);
         ImageView logo = new ImageView(this);
-        logo.setBackground(ui.background(Ui.CORAL, 12));
+        logo.setBackground(ui.gradient(Ui.CORAL, 0xfff44d86, 12));
         logo.setImageResource(R.drawable.radio);
         brand.addView(logo, ui.dp(37), ui.dp(37));
         TextView name = ui.text("Bilibili Radio", 22, Ui.INK, true);
         name.setAutoSizeTextTypeUniformWithConfiguration(13, 22, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
         ui.pad(name, 6, 0);
         brand.addView(name, Ui.stretch());
-        brand.addView(ui.button("歌单", Ui.INK, Ui.PAPER, () -> openPlaylists(null)));
+        Button playlists = ui.button("歌单", Ui.INK, Ui.PAPER, () -> openPlaylists(null));
+        ui.pad(playlists, 9, 4);
+        brand.addView(playlists);
         account = ui.button("登录", Ui.RED, Ui.BLUSH, this::accountMenu);
-        account.setMaxWidth(ui.dp(88));
+        account.setMaxWidth(ui.dp(78));
+        ui.pad(account, 10, 4);
         brand.addView(account);
+        ImageView preferences = new ImageView(this);
+        preferences.setImageResource(R.drawable.settings);
+        preferences.setContentDescription("设置");
+        preferences.setBackground(ui.ripple(Ui.PAPER, 20));
+        ui.pad(preferences, 10, 10);
+        preferences.setOnClickListener(view -> settings.show());
+        brand.addView(preferences, ui.dp(42), ui.dp(42));
         body.addView(brand);
         LinearLayout search = ui.row();
-        search.setBackground(ui.background(Ui.WHITE, 18));
+        search.setBackground(ui.background(Ui.WHITE, 22));
+        search.setElevation(ui.dp(1));
         ui.pad(search, 5, 4);
         query = new EditText(this);
         query.setBackground(null);
-        query.setHint("搜索视频、BV 号或分享链接");
         query.setTextColor(Ui.INK);
         query.setHintTextColor(Ui.MUTED);
         query.setTextSize(15);
@@ -199,23 +229,32 @@ public final class MainActivity extends Activity implements Player.Listener {
         search.addView(query, Ui.stretch());
         search.addView(ui.button("搜索", Ui.WHITE, Ui.INK, this::submit));
         body.addView(search);
-        HorizontalScrollView scroll = new HorizontalScrollView(this);
-        scroll.setHorizontalScrollBarEnabled(false);
         LinearLayout strip = ui.row();
         ui.pad(strip, 0, 6);
         for (Tab tab : Tab.values()) {
-            Button button = ui.button(tab.label, Ui.MUTED, Ui.PAPER, () -> switchTo(tab));
-            ui.pad(button, 11, 6);
+            Button button = ui.button(tab.label, Ui.MUTED, Ui.PAPER, () -> {
+                if (tab == Tab.SEARCH) browser.keyword = "";
+                if (tab == Tab.UPS) browser.creatorKeyword = "";
+                switchTo(tab);
+            });
+            ui.pad(button, 10, 5);
+            button.setMinHeight(ui.dp(38));
+            button.setMinimumHeight(ui.dp(38));
             tabs[tab.ordinal()] = button;
             strip.addView(button);
         }
-        scroll.addView(strip);
-        body.addView(scroll);
+        tabRail = ui.rail(strip);
+        body.addView(tabRail);
+    }
+
+    private void saveInput() {
+        if (browser.tab == Tab.UPS) browser.creatorInput = query.getText().toString();
+        else browser.input = query.getText().toString();
     }
 
     @Override
     public Object onRetainNonConfigurationInstance() {
-        browser.input = query.getText().toString();
+        saveInput();
         return browser;
     }
 
@@ -287,7 +326,8 @@ public final class MainActivity extends Activity implements Player.Listener {
     private void refreshLocal() {
         if (service == null) return;
         adapter.select(service.current(), service.current() == null ? -1 : service.player.getCurrentMediaItemIndex());
-        if (!loading && browser.parts == null && browser.tab != Tab.SEARCH && browser.tab != Tab.CLOUD) render();
+        if (!loading && browser.parts == null && browser.up == null && (browser.tab == Tab.QUEUE
+                || browser.tab == Tab.LIKES || browser.tab == Tab.RECENT)) render();
     }
 
     private void dismissKeyboard() {
@@ -295,12 +335,43 @@ public final class MainActivity extends Activity implements Player.Listener {
         getSystemService(InputMethodManager.class).hideSoftInputFromWindow(query.getWindowToken(), 0);
     }
 
+    private void focusSearch() {
+        query.requestFocus();
+        query.selectAll();
+        getSystemService(InputMethodManager.class).showSoftInput(query, InputMethodManager.SHOW_IMPLICIT);
+    }
+
+    private void home() {
+        list.setVisibility(View.GONE);
+        message.setVisibility(View.VISIBLE);
+        message.scrollTo(0, 0);
+        empty.removeAllViews();
+        ui.pad(empty, 0, 2);
+        HomePanel home = new HomePanel(ui, covers, library);
+        home.show(empty, () -> openPlaylists(""), () -> {
+            browser.creatorKeyword = "";
+            switchTo(Tab.UPS);
+        }, () -> switchTo(Tab.RECENT), track -> {
+            if (service != null) service.playTrack(track);
+        }, keyword -> {
+            query.setText(keyword);
+            submit();
+        });
+    }
+
     private void switchTo(Tab tab) {
         dismissKeyboard();
         request++;
         loading = false;
+        if ((browser.tab == Tab.UPS) != (tab == Tab.UPS)) {
+            saveInput();
+            query.setText(tab == Tab.UPS ? browser.creatorInput : browser.input);
+        }
         browser.tab = tab;
         browser.parts = null;
+        browser.up = null;
+        Button selected = tabs[tab.ordinal()];
+        tabRail.post(() -> tabRail.smoothScrollTo(Math.max(0, selected.getLeft() - tabRail.getWidth() / 3), 0));
         if (tab == Tab.CLOUD) {
             browser.clearCloud();
             if (user != null) {
@@ -323,10 +394,23 @@ public final class MainActivity extends Activity implements Player.Listener {
             browser.parts = null;
             render();
             list.setSelection(browser.returnPosition);
+        } else if (browser.up != null) {
+            UpPage previous = browser.up;
+            browser.up = null;
+            browser.parts = previous.originParts;
+            browser.returnPosition = previous.originReturn;
+            render();
+            list.setSelection(previous.originPosition);
+        } else if (browser.tab == Tab.UPS && !browser.creatorKeyword.isEmpty()) {
+            browser.creatorKeyword = "";
+            switchTo(Tab.UPS);
         } else if (browser.tab == Tab.CLOUD && browser.folder != null) {
             browser.folder = null;
             render();
         } else if (browser.tab != Tab.SEARCH) {
+            switchTo(Tab.SEARCH);
+        } else if (!browser.keyword.isEmpty()) {
+            browser.keyword = "";
             switchTo(Tab.SEARCH);
         } else {
             super.onBackPressed();
@@ -336,16 +420,26 @@ public final class MainActivity extends Activity implements Player.Listener {
     private void submit() {
         String text = query.getText().toString().trim();
         if (text.isEmpty()) {
-            toast("请输入关键词或 BV 号");
+            toast(browser.tab == Tab.UPS ? "请输入 UP 主昵称或 UID" : "请输入关键词或 BV 号");
             return;
         }
         if (PlaylistImport.isShare(text)) {
             openPlaylists(text);
             return;
         }
-        switchTo(Tab.SEARCH);
         BiliData.VideoRef ref = BiliData.videoRef(text);
         String link = BiliData.shortLink(text);
+        long mid = UpProfile.reference(text, browser.tab == Tab.UPS);
+        if (mid > 0 && ref == null) {
+            openProfile(new UpProfile(mid, ""));
+            return;
+        }
+        if (browser.tab == Tab.UPS && ref == null && link == null) {
+            searchCreators(text);
+            return;
+        }
+        switchTo(Tab.SEARCH);
+        query.setText(text);
         if (ref != null) {
             showVideo(ref);
         } else if (link != null) {
@@ -377,8 +471,199 @@ public final class MainActivity extends Activity implements Player.Listener {
         }, () -> showVideo(ref));
     }
 
+    private void searchCreators(String keyword) {
+        switchTo(Tab.UPS);
+        query.setText(keyword);
+        browser.creatorKeyword = keyword;
+        browser.creators.clear();
+        browser.creatorPage = 0;
+        browser.moreCreators = false;
+        nextPage();
+    }
+
+    private void openOwner(int position) {
+        if (position >= adapter.getCount()) return;
+        Object entry = adapter.getItem(position);
+        if (entry instanceof Track track) openOwner(track);
+        else if (entry instanceof BiliData.Video video) openOwner(video.ownerMid(), video.owner(), video.bvid());
+    }
+
+    private void openOwner(Track track) {
+        openOwner(track.ownerMid(), track.owner(), track.bvid());
+    }
+
+    private void openOwner(long mid, String name, String bvid) {
+        if (mid > 0) {
+            openProfile(new UpProfile(mid, name));
+            return;
+        }
+        load(() -> BiliApi.parts(bvid).get(0), track -> {
+            if (track.ownerMid() > 0) openProfile(new UpProfile(track.ownerMid(), track.owner()));
+            else {
+                render();
+                toast("视频没有提供 UP 主 UID");
+            }
+        }, () -> openOwner(mid, name, bvid));
+    }
+
+    private void openProfile(UpProfile profile) {
+        dismissKeyboard();
+        request++;
+        loading = false;
+        UpPage old = browser.up;
+        if (old != null && old.profile.mid() == profile.mid()) {
+            if (browser.parts != null) onBackPressed();
+            else {
+                render();
+                list.setSelection(0);
+            }
+            return;
+        }
+        UpPage page = old == null ? new UpPage(profile, browser.parts, list.getFirstVisiblePosition(), browser.returnPosition)
+                : new UpPage(profile, old.originParts, old.originPosition, old.originReturn);
+        browser.parts = null;
+        browser.up = page;
+        workers.execute(() -> {
+            try {
+                UpProfile detail = BiliApi.profile(profile.mid());
+                if (detail == null) return;
+                main.post(() -> {
+                    if (destroying || browser.up != page) return;
+                    page.profile = detail;
+                    if (browser.parts == null && !loading) profileIntro(page);
+                });
+            } catch (java.io.IOException ignored) {
+                return;
+            }
+        });
+        loadPosts(page);
+    }
+
+    private void loadPosts(UpPage page) {
+        long mid = page.profile.mid();
+        String offset = page.offset;
+        String searchName = page.searchName;
+        int number = page.page + 1;
+        int start = page.visible().size();
+        load(() -> {
+            if (searchName.isEmpty()) return BiliApi.posts(mid, offset);
+            BiliData.Page results = BiliApi.search(searchName, number);
+            return new UpProfile.Posts(results.videos(), "", results.more());
+        }, posts -> {
+            page.append(posts);
+            render();
+            int count = adapter.getCount();
+            if (count > 0) list.setSelection(Math.min(start, count - 1));
+        }, this::nextPage, message -> {
+            page.error = message;
+            render();
+            if (!page.videos.isEmpty()) toast(message);
+        });
+    }
+
+    private void officialSpace(long mid) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://space.bilibili.com/" + mid)));
+        } catch (ActivityNotFoundException unavailable) {
+            toast("没有可用的浏览器或 B 站客户端");
+        }
+    }
+
+    private void filterPosts(UpPage page) {
+        EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setHint("标题或 BV 号");
+        input.setText(page.filter);
+        input.selectAll();
+        LinearLayout form = ui.column();
+        ui.pad(form, 20, 6);
+        form.addView(input);
+        new AlertDialog.Builder(this).setTitle("筛选已加载的 " + page.videos.size() + " 条投稿").setView(form)
+                .setNegativeButton("取消", null).setNeutralButton("清除", (dialog, which) -> {
+                    page.filter = "";
+                    render();
+                    list.setSelection(0);
+                }).setPositiveButton("筛选", (dialog, which) -> {
+                    page.filter = input.getText().toString().trim();
+                    render();
+                    list.setSelection(0);
+                }).show();
+    }
+
+    private void profileIntro(UpPage page) {
+        intro.removeAllViews();
+        UpProfile profile = page.profile;
+        LinearLayout card = ui.column();
+        card.setBackground(ui.gradient(0xffffe5ef, 0xffeceaff, 20));
+        ui.pad(card, 13, 12);
+        LinearLayout identity = ui.row();
+        ImageView avatar = ui.artwork(32);
+        covers.bind(avatar, profile.face());
+        identity.addView(avatar, ui.dp(52), ui.dp(52));
+        LinearLayout labels = ui.column();
+        ui.pad(labels, 10, 0);
+        labels.addView(ui.text(profile.label(), 18, Ui.INK, true));
+        labels.addView(ui.text("UID " + profile.mid(), 12, Ui.MUTED, false));
+        identity.addView(labels, Ui.stretch());
+        boolean saved = library.savedCreator(profile.mid());
+        Button bookmark = ui.button(saved ? "已收藏" : "＋ 收藏", saved ? Ui.RED : Ui.WHITE, saved ? Ui.WHITE : Ui.INK, () -> {
+            library.saveCreator(page.profile, !saved);
+            profileIntro(page);
+            toast(saved ? "已从本机常用 UP 主移除" : "已加入本机常用 UP 主");
+        });
+        ui.pad(bookmark, 10, 4);
+        identity.addView(bookmark);
+        card.addView(identity);
+        if (profile.fans() >= 0 || profile.archives() >= 0) {
+            TextView stats = ui.text(profile.totals(), 13, Ui.INK, true);
+            stats.setPadding(0, ui.dp(8), 0, 0);
+            card.addView(stats);
+        }
+        if (!profile.sign().trim().isEmpty() && getResources().getConfiguration().screenHeightDp >= 540) {
+            TextView sign = ui.text(profile.sign().trim(), 13, Ui.MUTED, false);
+            sign.setPadding(0, ui.dp(4), 0, 0);
+            sign.setOnClickListener(view -> new AlertDialog.Builder(this).setTitle(profile.label()).setMessage(profile.sign())
+                    .setPositiveButton("知道了", null).show());
+            card.addView(sign);
+        }
+        intro.addView(card);
+        LinearLayout tools = ui.row();
+        boolean feed = page.searchName.isEmpty();
+        String source = feed ? "视频动态" : "同 UID 搜索";
+        String caption = page.filter.isEmpty() ? source + " · " + page.videos.size() : "筛选：“" + page.filter + "”";
+        tools.addView(ui.text(caption, 15, Ui.INK, true), Ui.stretch());
+        if (!loading && !page.videos.isEmpty()) tools.addView(ui.button("筛选", Ui.RED, Ui.PAPER, () -> filterPosts(page)));
+        if (!loading && !profile.name().isEmpty()) {
+            tools.addView(ui.button(feed ? "搜投稿" : "看动态", Ui.RED, Ui.PAPER, () -> {
+                page.switchSource();
+                loadPosts(page);
+            }));
+        }
+        tools.setMinimumHeight(ui.dp(40));
+        intro.addView(tools);
+    }
+
     private void nextPage() {
         if (loading) return;
+        if (browser.up != null) {
+            loadPosts(browser.up);
+            return;
+        }
+        if (browser.tab == Tab.UPS) {
+            String keyword = browser.creatorKeyword;
+            int page = browser.creatorPage + 1;
+            int start = browser.creators.size();
+            load(() -> BiliApi.searchUsers(keyword, page), result -> {
+                Set<Long> seen = new HashSet<>();
+                for (UpProfile creator : browser.creators) seen.add(creator.mid());
+                for (UpProfile creator : result.users()) if (seen.add(creator.mid())) browser.creators.add(creator);
+                browser.creatorPage = page;
+                browser.moreCreators = result.more();
+                render();
+                list.setSelection(start);
+            }, this::nextPage);
+            return;
+        }
         boolean cloud = browser.tab == Tab.CLOUD;
         if (cloud && browser.folder == null) return;
         int page = (cloud ? browser.folderPage : browser.searchPage) + 1;
@@ -405,6 +690,8 @@ public final class MainActivity extends Activity implements Player.Listener {
         Object item = adapter.getItem(position);
         if (item instanceof BiliData.Video video) {
             showVideo(new BiliData.VideoRef(video.bvid(), 1));
+        } else if (item instanceof UpProfile profile) {
+            openProfile(profile);
         } else if (item instanceof BiliData.Folder folder) {
             browser.folder = folder;
             browser.favorites.clear();
@@ -412,15 +699,30 @@ public final class MainActivity extends Activity implements Player.Listener {
             browser.moreFavorites = false;
             nextPage();
         } else if (item instanceof Track track && service != null) {
-            if (browser.tab == Tab.QUEUE) service.select(position);
+            if (inQueue()) service.select(position);
             else service.playTrack(track);
         }
     }
 
+    private boolean inQueue() {
+        return browser.tab == Tab.QUEUE && browser.up == null && browser.parts == null;
+    }
+
     private void options(int position) {
-        if (service == null || position >= adapter.getCount() || !(adapter.getItem(position) instanceof Track track)) return;
-        boolean queue = browser.tab == Tab.QUEUE;
-        String[] actions = {library.liked(track) ? "取消喜欢" : "加入我喜欢", queue ? "从队列移除" : "加入队列", "下一首播放"};
+        if (position >= adapter.getCount()) return;
+        Object item = adapter.getItem(position);
+        if (item instanceof BiliData.Video video) {
+            new AlertDialog.Builder(this).setTitle(video.title())
+                    .setItems(new String[]{"播放或选择分 P", "加入队列（含全部分 P）", "查看 UP 主"}, (dialog, which) -> {
+                        if (which == 0) showVideo(new BiliData.VideoRef(video.bvid(), 1));
+                        else if (which == 1) enqueueVideo(video);
+                        else openOwner(video.ownerMid(), video.owner(), video.bvid());
+                    }).show();
+            return;
+        }
+        if (service == null || !(item instanceof Track track)) return;
+        boolean queue = inQueue();
+        String[] actions = {library.liked(track) ? "取消喜欢" : "加入我喜欢", queue ? "从队列移除" : "加入队列", "下一首播放", "查看 UP 主"};
         new AlertDialog.Builder(this).setTitle(track.label()).setItems(actions, (dialog, which) -> {
             if (service == null) return;
             if (which == 0) {
@@ -429,10 +731,21 @@ public final class MainActivity extends Activity implements Player.Listener {
                 refreshLocal();
             } else if (which == 1 && !queue) {
                 add(Collections.singletonList(track));
+            } else if (which == 3) {
+                openOwner(track);
             } else {
                 service.editQueue(track, queue ? position : -1, which == 2);
             }
         }).show();
+    }
+
+    private void enqueueVideo(BiliData.Video video) {
+        int position = list.getFirstVisiblePosition();
+        load(() -> BiliApi.parts(video.bvid()), tracks -> {
+            render();
+            list.setSelection(position);
+            add(tracks);
+        }, () -> enqueueVideo(video));
     }
 
     private void add(List<Track> tracks) {
@@ -442,6 +755,10 @@ public final class MainActivity extends Activity implements Player.Listener {
     }
 
     private <Result> void load(Callable<Result> task, Consumer<Result> success, Runnable retry) {
+        load(task, success, retry, null);
+    }
+
+    private <Result> void load(Callable<Result> task, Consumer<Result> success, Runnable retry, Consumer<String> failureHandler) {
         int token = ++request;
         loading = true;
         render();
@@ -458,7 +775,9 @@ public final class MainActivity extends Activity implements Player.Listener {
                     if (destroying || request != token) return;
                     loading = false;
                     String hint = problem instanceof BiliApi.Failure ? problem.getMessage() : "请检查网络连接，稍后再试";
-                    if (problem instanceof BiliApi.Failure failure && failure.code == -101) {
+                    if (failureHandler != null) {
+                        failureHandler.accept(hint);
+                    } else if (problem instanceof BiliApi.Failure failure && failure.code == -101) {
                         setAccount(null);
                         browser.clearCloud();
                         notice("需要登录", hint, "登录 B 站", this::login);
@@ -472,14 +791,25 @@ public final class MainActivity extends Activity implements Player.Listener {
     }
 
     private void render() {
+        header.setVisibility(browser.up == null ? View.VISIBLE : View.GONE);
+        query.setHint(browser.tab == Tab.UPS ? "昵称、UID 或空间链接" : "搜视频、BV 号或分享链接");
         for (Tab tab : Tab.values()) {
             boolean selected = browser.tab == tab;
             Button button = tabs[tab.ordinal()];
             button.setSelected(selected);
-            button.setTextColor(selected ? Ui.WHITE : Ui.MUTED);
-            button.setBackground(ui.ripple(selected ? Ui.INK : Ui.PAPER, 16));
+            button.setTextColor(selected ? Ui.RED : Ui.MUTED);
+            button.setBackground(ui.ripple(selected ? Ui.BLUSH : Ui.PAPER, 18));
         }
         heading.removeAllViews();
+        intro.removeAllViews();
+        more.setText("加载更多");
+        if (browser.up != null && browser.parts == null) {
+            UpPage page = browser.up;
+            backButton();
+            title("UP 主主页");
+            heading.addView(ui.button("官方空间 ↗", Ui.RED, Ui.PAPER, () -> officialSpace(page.profile.mid())));
+            profileIntro(page);
+        }
         if (loading) {
             notice("正在加载…", "", "取消", this::onBackPressed);
             empty.addView(new ProgressBar(this), 0, new LinearLayout.LayoutParams(ui.dp(36), ui.dp(36)));
@@ -490,21 +820,43 @@ public final class MainActivity extends Activity implements Player.Listener {
             tracks(browser.parts, browser.parts.size() > 1 ? "分 P" : "单曲");
             return;
         }
+        if (browser.up != null) {
+            UpPage page = browser.up;
+            List<BiliData.Video> videos = page.visible();
+            if (!videos.isEmpty()) {
+                more.setText(page.error.isEmpty() ? "加载第 " + (page.page + 1) + " 页" : "重试加载下一页");
+                showRows(videos, page.more, "");
+            } else {
+                String label = !page.filter.isEmpty() ? "已加载的投稿中没有匹配项" : page.searchName.isEmpty()
+                        ? "暂无可展示的视频动态" : "此页没有该 UP 主的投稿";
+                String explanation = !page.error.isEmpty() ? page.error : page.searchName.isEmpty()
+                        ? "视频动态可能不完整，可试试搜投稿或打开官方空间。" : "按昵称搜索并严格核对 UID，结果并非完整投稿。";
+                notice(label, explanation, page.more ? (page.page == 0 ? "重新加载" : "加载下一页") : "打开官方空间",
+                        page.more ? this::nextPage : () -> officialSpace(page.profile.mid()));
+            }
+            return;
+        }
         switch (browser.tab) {
             case SEARCH -> {
                 if (browser.keyword.isEmpty()) {
-                    notice("想听点什么？", "输入关键词，或从 B 站分享视频到这里。\n不登录也能尝试播放公开视频。", null, null);
-                    LinearLayout suggestions = ui.row();
-                    for (String keyword : new String[]{"轻音乐", "白噪音", "古典乐"}) {
-                        suggestions.addView(ui.button(keyword, Ui.RED, Ui.BLUSH, () -> {
-                            query.setText(keyword);
-                            submit();
-                        }));
-                    }
-                    empty.addView(suggestions);
+                    home();
                 } else {
                     title("“" + browser.keyword + "”");
+                    heading.addView(ui.button("搜 UP 主", Ui.RED, Ui.BLUSH, () -> searchCreators(browser.keyword)));
                     showRows(browser.search, browser.moreSearch, "没有找到视频，换个关键词试试");
+                }
+            }
+            case UPS -> {
+                if (!browser.creatorKeyword.isEmpty()) {
+                    backButton();
+                    title("UP 主 · " + browser.creatorKeyword);
+                    showRows(browser.creators, browser.moreCreators, "没有找到 UP 主，试试 UID");
+                } else {
+                    List<UpProfile> saved = library.creators();
+                    title("常用 UP 主 · " + saved.size());
+                    heading.addView(ui.text("仅本机", 12, Ui.MUTED, false));
+                    if (!saved.isEmpty()) showRows(saved, false, "");
+                    else notice("收藏常听的 UP 主", "在上方搜索昵称、输入 UID，或点歌曲下的 UP 主名字。\n收藏只保存在本机，不会关注 B 站账号。", "搜索 UP 主", this::focusSearch);
                 }
             }
             case QUEUE -> {
@@ -565,13 +917,21 @@ public final class MainActivity extends Activity implements Player.Listener {
         list.setVisibility(View.VISIBLE);
         message.setVisibility(View.GONE);
         more.setVisibility(hasMore ? View.VISIBLE : View.GONE);
-        adapter.show(entries, browser.tab == Tab.QUEUE);
+        adapter.show(entries, inQueue());
     }
 
     private void notice(String title, String description, String action, Runnable callback) {
         list.setVisibility(View.GONE);
         message.setVisibility(View.VISIBLE);
+        message.scrollTo(0, 0);
         empty.removeAllViews();
+        ui.pad(empty, 12, 14);
+        if (!loading && browser.up == null) {
+            ImageView icon = ui.artwork(21);
+            icon.setBackground(ui.gradient(0xfffcb2ca, Ui.CORAL, 21));
+            icon.setImageResource(R.drawable.radio);
+            empty.addView(icon, ui.dp(64), ui.dp(64));
+        }
         TextView label = ui.text(title, 20, Ui.INK, true);
         label.setMaxLines(3);
         label.setGravity(Gravity.CENTER);
@@ -645,7 +1005,7 @@ public final class MainActivity extends Activity implements Player.Listener {
                     if (destroying || token != authRequest) return;
                     setAccount(verified);
                     if (feedback) toast("已登录 · " + verified.name());
-                    if (browser.tab == Tab.CLOUD && browser.parts == null) {
+                    if (browser.tab == Tab.CLOUD && browser.parts == null && browser.up == null) {
                         browser.clearCloud();
                         loadFolders();
                     }

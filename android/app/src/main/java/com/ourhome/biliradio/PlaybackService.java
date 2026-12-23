@@ -21,6 +21,7 @@ import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.datasource.ResolvingDataSource;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import androidx.media3.session.DefaultMediaNotificationProvider;
 import androidx.media3.session.MediaSession;
 import androidx.media3.session.MediaSessionService;
 
@@ -61,6 +62,10 @@ public final class PlaybackService extends MediaSessionService implements Player
     @Override
     public void onCreate() {
         super.onCreate();
+        DefaultMediaNotificationProvider notifications = new DefaultMediaNotificationProvider.Builder(this)
+                .setChannelName(R.string.playback_channel).build();
+        notifications.setSmallIcon(R.drawable.radio_mono);
+        setMediaNotificationProvider(notifications);
         library = new Library(this);
         resolver = new StreamResolver(library.quality());
         DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory().setUserAgent(BiliApi.UA)

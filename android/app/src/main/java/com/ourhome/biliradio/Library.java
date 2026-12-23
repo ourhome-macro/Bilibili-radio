@@ -24,6 +24,22 @@ final class Library {
         prefs.edit().putString(list, Track.encode(items)).apply();
     }
 
+    ArrayList<UpProfile> creators() {
+        return UpProfile.decode(prefs.getString("creators", "[]"));
+    }
+
+    boolean savedCreator(long mid) {
+        for (UpProfile profile : creators()) if (profile.mid() == mid) return true;
+        return false;
+    }
+
+    void saveCreator(UpProfile profile, boolean save) {
+        ArrayList<UpProfile> profiles = creators();
+        profiles.removeIf(saved -> saved.mid() == profile.mid());
+        if (save) profiles.add(0, profile);
+        prefs.edit().putString("creators", UpProfile.encode(profiles)).apply();
+    }
+
     boolean liked(Track track) {
         for (Track saved : tracks(LIKES)) if (saved.id().equals(track.id())) return true;
         return false;

@@ -35,33 +35,16 @@ public class PlaylistMatcherTest {
 
         @Override public List<BiliData.Video> search(String query) throws IOException {
             calls.add(query);
-            return List.of(video(OTHER, "晴天 翻唱"), video(BV, "【官方MV】周杰伦《晴天》"));
+            return List.of(video(BV, "晴天 翻唱"), video(OTHER, "【官方MV】周杰伦《晴天》"));
         }
 
-        @Override public List<Track> parts(String bvid) {
+        @Override public List<Track> parts(String bvid) throws IOException {
             calls.add(bvid);
             return tracks;
         }
     }
 
-    @Test public void requiresBothNamesAndRejectsUnrequestedVersions() {
-        for (String title : List.of("晴天", "周杰伦", "周杰伦 - 晴天翻唱", "周杰伦 - 晴天 Live", "周杰伦 - 晴天（伴奏）",
-                "周杰伦 - 晴天 remix", "周杰伦歌曲合集 晴天", "另一个歌手《晴天》", "周杰伦 - 晴天的故事", "周杰伦 晴天 加速版")) {
-            assertNull(title, PlaylistMatcher.uniqueCandidate(SONG, List.of(video(BV, title))));
-        }
-        assertEquals(BV, PlaylistMatcher.uniqueCandidate(SONG, List.of(video(BV, "《晴天》周杰伦 官方MV"))));
-        assertEquals(BV, PlaylistMatcher.uniqueCandidate(new PlaylistImport.Song("Hello", "Adele"),
-                List.of(video(BV, "ＡＤＥＬＥ – Hello (Official Music Video)"))));
-        assertNull(PlaylistMatcher.uniqueCandidate(new PlaylistImport.Song("晴天", ""), List.of(video(BV, "晴天"))));
-    }
-
-    @Test public void twoDistinctExactCandidatesAreAmbiguousButDuplicatesAreNot() {
-        BiliData.Video exact = video(BV, "晴天 - 周杰伦");
-        assertNull(PlaylistMatcher.uniqueCandidate(SONG, List.of(exact, video(OTHER, "周杰伦 晴天"))));
-        assertEquals(BV, PlaylistMatcher.uniqueCandidate(SONG, List.of(exact, exact)));
-    }
-
-    @Test public void skipsFirstUnrelatedResultAndPreservesOriginalForManualReplacement() throws Exception {
+    @Test public void takesFirstSearchHitEvenWhenOtherTitlesAreExact() throws Exception {
         Source source = new Source();
         List<PlaylistMatcher.Entry> saved = new ArrayList<>();
         PlaylistMatcher.run(List.of(entry(4)), source, 0, () -> false, saved::add);
@@ -72,50 +55,69 @@ public class PlaylistMatcherTest {
         assertEquals(1, saved.get(0).attempts());
     }
 
-    @Test public void refusesMultiPartAndInconsistentDetails() throws Exception {
+    @Test public void matchesTitleOnlyAndTakesFirstPart() throws Exception {
         Source source = new Source();
-        Track part = new Track(BV, 111, TRACK.title(), "", "", 200, 1);
-        Track other = new Track(BV, 112, "周杰伦 - 晴天（现场）", "", "", 200, 0);
-        Track clip = new Track(BV, 113, TRACK.title(), "", "", 20, 0);
-        Track compilation = new Track(BV, 114, TRACK.title(), "", "", 3600, 0);
-        for (List<Track> tracks : List.of(List.of(part), List.of(TRACK, part), List.of(other), List.of(clip), List.of(compilation))) {
-            source.tracks = tracks;
-            List<PlaylistMatcher.Entry> saved = new ArrayList<>();
-            PlaylistMatcher.run(List.of(entry(0)), source, 0, () -> false, saved::add);
-            assertNull(saved.get(0).track());
-            assertEquals(SONG, saved.get(0).song());
-        }
+        Track first = new Track(BV, 111, "第一集", "", "", 20, 1);
+        source.tracks = List.of(first, new Track(BV, 112, "第二集", "", "", 250, 2));
+        List<PlaylistMatcher.Entry> saved = new ArrayList<>();
+        PlaylistMatcher.Entry row = new PlaylistMatcher.Entry(0, new PlaylistImport.Song("晴天", ""), 0, null);
+        PlaylistMatcher.run(List.of(row), source, 0, () -> false, saved::add);
+        assertEquals(List.of("晴天", BV), source.calls);
+        assertEquals(first, saved.get(0).track());
     }
 
-    @Test public void batchesAreBoundedAndResumeAheadOfEarlierMisses() {
+    @Test public void deletedOrInvalidResultsFallThroughAndNoResultDoesNotStopTheList() throws Exception {
+        Source source = new Source() {
+            @Override public List<BiliData.Video> search(String query) {
+                if (query.equals("空白")) return List.of();
+                return List.of(video("bad", "无效"), video(OTHER, "下架"), video(BV, "可用"));
+            }
+            @Override public List<Track> parts(String bvid) throws IOException {
+                if (OTHER.equals(bvid)) throw new BiliApi.Failure(-404, "已删除");
+                return super.parts(bvid);
+            }
+        };
+        List<PlaylistMatcher.Entry> saved = new ArrayList<>();
+        PlaylistMatcher.Entry missing = new PlaylistMatcher.Entry(0, new PlaylistImport.Song("空白", ""), 0, null);
+        PlaylistMatcher.run(List.of(missing, entry(1)), source, 0, () -> false, saved::add);
+        assertNull(saved.get(0).track());
+        assertEquals(TRACK, saved.get(1).track());
+        assertEquals(List.of(BV), source.calls);
+    }
+
+    @Test public void processesEntireImportedListWithoutReplacingManualSelectionsOrDroppingDuplicates() throws Exception {
         List<PlaylistMatcher.Entry> rows = new ArrayList<>();
         rows.add(entry(0).withTrack(TRACK));
         rows.add(entry(1).withTrack(null));
-        rows.add(new PlaylistMatcher.Entry(2, new PlaylistImport.Song("无歌手", ""), 0, null));
-        for (int index = 3; index < 10003; index++) rows.add(entry(index));
-        List<PlaylistMatcher.Entry> batch = PlaylistMatcher.batch(rows);
-        assertEquals(5, batch.size());
-        assertEquals(entry(3), batch.get(0));
-        assertEquals(entry(7), batch.get(4));
-        for (PlaylistMatcher.Entry item : batch) rows.set(item.position(), item.withTrack(null));
-        assertEquals(entry(8), PlaylistMatcher.batch(rows).get(0));
-        assertEquals(rows.get(1), PlaylistMatcher.batch(rows.subList(0, 8)).get(0));
-        assertThrows(IllegalArgumentException.class, () -> PlaylistMatcher.run(rows, new Source(), 0, () -> false, ignored -> {}));
+        for (int index = 2; index < PlaylistImport.MAX_SONGS; index++) {
+            rows.add(new PlaylistMatcher.Entry(index, new PlaylistImport.Song("曲目" + (index % 105), ""), 0, null));
+        }
+        List<PlaylistMatcher.Entry> pending = PlaylistMatcher.pending(rows);
+        Source source = new Source();
+        List<PlaylistMatcher.Entry> saved = new ArrayList<>();
+        PlaylistMatcher.run(pending, source, 0, () -> false, saved::add);
+        assertEquals(4999, saved.size());
+        assertEquals(2, saved.get(0).position());
+        assertEquals(4999, saved.get(4997).position());
+        assertEquals(1, saved.get(4998).position());
+        assertEquals(106 * 2, source.calls.size());
+        assertEquals(4999, PlaylistMatcher.playable(saved).size());
     }
 
     @Test public void stopsImmediatelyOnRateLimitAndOnlyKeepsCompletedRows() {
         Source source = new Source() {
-            @Override public List<BiliData.Video> search(String query) throws IOException {
-                if (calls.size() == 2) throw new IOException("HTTP 429");
-                return super.search(query);
+            @Override public List<Track> parts(String bvid) throws IOException {
+                if (calls.size() > 2) throw new BiliApi.Failure(429, "限流");
+                return super.parts(bvid);
             }
         };
         List<PlaylistMatcher.Entry> saved = new ArrayList<>();
-        List<PlaylistMatcher.Entry> rows = List.of(entry(0), entry(1), entry(2));
+        PlaylistMatcher.Entry next = new PlaylistMatcher.Entry(1, new PlaylistImport.Song("夜曲", ""), 0, null);
+        List<PlaylistMatcher.Entry> rows = List.of(entry(0), next, entry(2));
         assertThrows(IOException.class, () -> PlaylistMatcher.run(rows, source, 0, () -> false, saved::add));
         assertEquals(List.of(entry(0).withTrack(TRACK)), saved);
-        assertEquals(List.of(SONG.query(), BV), source.calls);
-        assertEquals(List.of(entry(1), entry(2)), PlaylistMatcher.batch(List.of(saved.get(0), entry(1), entry(2))));
+        assertEquals(List.of(SONG.query(), BV, "夜曲"), source.calls);
+        assertEquals(List.of(next, entry(2)), PlaylistMatcher.pending(List.of(saved.get(0), next, entry(2))));
     }
 
     @Test public void cancellationBetweenRequestsDoesNotFetchPartsOrSave() throws Exception {
@@ -154,7 +156,7 @@ public class PlaylistMatcherTest {
     @Test public void discardedPageCannotPersistLateNetworkResponse() {
         AtomicBoolean discarded = new AtomicBoolean();
         Source source = new Source() {
-            @Override public List<Track> parts(String bvid) {
+            @Override public List<Track> parts(String bvid) throws IOException {
                 discarded.set(true);
                 return super.parts(bvid);
             }
@@ -171,5 +173,19 @@ public class PlaylistMatcherTest {
         List<PlaylistMatcher.Entry> rows = List.of(entry(0).withTrack(TRACK), entry(1), entry(2).withTrack(second),
                 entry(3).withTrack(TRACK));
         assertEquals(List.of(TRACK, second, TRACK), PlaylistMatcher.playable(rows));
+    }
+
+    @Test public void upgradesThirtySongPreviewOnlyWhenTheExistingPrefixMatches() {
+        List<PlaylistMatcher.Entry> existing = new ArrayList<>();
+        List<PlaylistImport.Song> full = new ArrayList<>();
+        for (int index = 0; index < 105; index++) {
+            PlaylistImport.Song song = new PlaylistImport.Song("歌" + index, "歌手");
+            full.add(song);
+            if (index < 30) existing.add(new PlaylistMatcher.Entry(index, song, 1, TRACK));
+        }
+        assertEquals(full.subList(30, 105), PlaylistMatcher.additions(existing, full));
+        assertTrue(PlaylistMatcher.additions(existing, full.subList(0, 30)).isEmpty());
+        full.set(28, SONG);
+        assertTrue(PlaylistMatcher.additions(existing, full).isEmpty());
     }
 }

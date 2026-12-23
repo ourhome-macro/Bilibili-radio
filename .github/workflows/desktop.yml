@@ -103,9 +103,9 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           bash ./gradlew --no-daemon -PversionName="$VERSION" -PversionCode="$((300 + GITHUB_RUN_NUMBER))" \
-            testDebugUnitTest lintDebug assembleDebug assembleRelease
+            testDebugUnitTest lintDebug assembleDebug assembleDebugAndroidTest assembleRelease
           test -s app/build/outputs/apk/release/app-release-unsigned.apk
-      - name: Test Android 15 cold launch, sharing and playlist migration across restarts
+      - name: Test Android 15 upgrade, sharing, background matching and media notifications
         timeout-minutes: 10
         run: bash ../.github/scripts/smoke-android.sh
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
