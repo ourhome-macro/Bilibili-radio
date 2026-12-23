@@ -414,7 +414,7 @@ const coverStyle = computed(() => ({
 }))
 
 const hasQueue = computed(() => player.queue.length > 0)
-const isLiked = computed(() => (track.value ? library.isLiked(track.value.bvid) : false))
+const isLiked = computed(() => (track.value ? library.isTrackLiked(track.value) : false))
 const ownerLine = computed(() => (track.value ? `${track.value.owner} · B站` : ''))
 const statsLine = computed(() => (track.value ? track.value.bvid : ''))
 

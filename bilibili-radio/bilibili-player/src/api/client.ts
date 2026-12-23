@@ -456,8 +456,8 @@ export async function fetchAuthStatus(refresh = false): Promise<AuthStatus> {
     : apiRequest<AuthStatus>('/api/auth/status')
 }
 
-export async function fetchAppSession(): Promise<AppSession> {
-  return apiRequest<AppSession>('/api/session/me', undefined, { redirectOnUnauthorized: false })
+export async function fetchAppSession(signal?: AbortSignal): Promise<AppSession> {
+  return apiRequest<AppSession>('/api/session/me', { signal }, { redirectOnUnauthorized: false })
 }
 
 export async function logoutAppSession(): Promise<void> {

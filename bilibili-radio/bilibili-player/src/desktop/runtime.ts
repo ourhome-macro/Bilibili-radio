@@ -1,20 +1,24 @@
-import { configureApiBaseUrl } from '@/api/client'
+import { invoke, isTauri } from '@tauri-apps/api/core'
+import { ApiError, configureApiBaseUrl, fetchAppSession } from '@/api/client'
+import type { AppSession } from '@/types'
 
-const DEFAULT_DESKTOP_API_BASE_URL = 'http://127.0.0.1:41517'
-
-export async function initializeDesktopRuntime(): Promise<void> {
-  try {
-    const { invoke } = await import('@tauri-apps/api/core')
-    const endpoint = await invoke<string>('desktop_backend_endpoint')
-    configureApiBaseUrl(endpoint)
-  } catch {
-    configureApiBaseUrl(resolveDesktopFallbackEndpoint())
-  }
+export function isDesktopRuntime(): boolean {
+  return isTauri() || window.location.hostname === 'tauri.localhost' || window.location.protocol === 'tauri:'
 }
 
-function resolveDesktopFallbackEndpoint(): string | null {
-  const protocol = window.location.protocol
-  const host = window.location.hostname
-  const isDesktopHost = host === 'tauri.localhost' || protocol === 'tauri:'
-  return isDesktopHost ? DEFAULT_DESKTOP_API_BASE_URL : null
+export async function connectSession(): Promise<AppSession> {
+  if (!isDesktopRuntime()) return fetchAppSession()
+  const delays = [100, 250, 500]
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const endpoint = await invoke<string>('desktop_backend_endpoint')
+      if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(endpoint)) throw new Error('本地服务地址无效')
+      configureApiBaseUrl(endpoint)
+      return await fetchAppSession(AbortSignal.timeout(3000))
+    } catch (error) {
+      if (error instanceof ApiError && error.status < 500) throw error
+      if (attempt >= delays.length) throw new Error('本地播放服务暂未响应，正在自动重连。')
+      await new Promise(resolve => setTimeout(resolve, delays[attempt]))
+    }
+  }
 }

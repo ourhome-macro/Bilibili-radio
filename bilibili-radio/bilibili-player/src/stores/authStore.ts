@@ -1,8 +1,8 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
+import { connectSession } from '@/desktop/runtime'
 import {
   createBiliLoginQr,
-  fetchAppSession,
   fetchAuthStatus,
   logoutAppSession,
   logoutBili,
@@ -63,7 +63,7 @@ export const useAuthStore = defineStore('auth', () => {
 
     isSessionChecking.value = true
     sessionError.value = null
-    sessionPromise = fetchAppSession()
+    sessionPromise = connectSession()
       .then((data) => {
         appSession.value = data
         hasSessionLoaded.value = true

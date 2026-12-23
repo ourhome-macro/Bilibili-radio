@@ -1,5 +1,7 @@
+use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
+    path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
         Mutex,
@@ -15,10 +17,69 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 #[derive(Default)]
 pub struct ControlState {
     pub quitting: AtomicBool,
+    preferences: Mutex<WindowPreferences>,
     finished: AtomicBool,
     held: Mutex<HashSet<u32>>,
     warnings: Mutex<Vec<String>>,
     tray: Mutex<Option<TrayIcon>>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WindowPreferences {
+    pub close_to_tray: bool,
+    pub minimize_to_tray: bool,
+}
+
+impl WindowPreferences {
+    fn load(directory: &Path) -> Self {
+        std::fs::read(directory.join("window-preferences.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    fn save(self, directory: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(directory)?;
+        let temporary = directory.join("window-preferences.tmp");
+        std::fs::write(&temporary, serde_json::to_vec(&self)?)?;
+        std::fs::rename(temporary, directory.join("window-preferences.json"))
+    }
+}
+
+pub fn preferences(app: &tauri::AppHandle) -> WindowPreferences {
+    app.state::<ControlState>()
+        .preferences
+        .lock()
+        .map(|value| *value)
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+pub fn desktop_preferences(
+    window: WebviewWindow,
+    update: Option<WindowPreferences>,
+) -> Result<WindowPreferences, String> {
+    if window.label() != "main" {
+        return Err("Only the player can change preferences".into());
+    }
+    let app = window.app_handle();
+    let state = app.state::<ControlState>();
+    let mut current = state.preferences.lock().map_err(|err| err.to_string())?;
+    if let Some(value) = update {
+        value
+            .save(&super::window_geometry::profile_dir(app)?)
+            .map_err(|err| err.to_string())?;
+        *current = value;
+    }
+    Ok(*current)
+}
+
+#[tauri::command]
+pub fn quit_desktop(window: WebviewWindow) {
+    if window.label() == "main" {
+        request_quit(window.app_handle());
+    }
 }
 
 // Separate profiles are also used for isolated desktop diagnostics.
@@ -117,6 +178,10 @@ pub fn desktop_control_status(window: WebviewWindow) -> Vec<String> {
 }
 
 pub fn initialize(app: &tauri::AppHandle) -> tauri::Result<()> {
+    if let Ok(directory) = super::window_geometry::profile_dir(app) {
+        *app.state::<ControlState>().preferences.lock().unwrap() =
+            WindowPreferences::load(&directory);
+    }
     let open = MenuItem::with_id(app, "open", "打开播放器", true, None::<&str>)?;
     let play = MenuItem::with_id(
         app,
@@ -199,4 +264,31 @@ pub fn initialize(app: &tauri::AppHandle) -> tauri::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WindowPreferences;
+
+    #[test]
+    fn tray_actions_are_independent_and_opt_in() {
+        let directory = std::env::temp_dir().join(format!("radio-prefs-{}", std::process::id()));
+        let defaults = WindowPreferences::default();
+        assert!(!defaults.close_to_tray && !defaults.minimize_to_tray);
+        assert_eq!(WindowPreferences::load(&directory), defaults);
+        let mut custom = WindowPreferences {
+            close_to_tray: true,
+            ..defaults
+        };
+        custom.save(&directory).unwrap();
+        assert_eq!(WindowPreferences::load(&directory), custom);
+        custom.minimize_to_tray = true;
+        custom.save(&directory).unwrap();
+        assert_eq!(WindowPreferences::load(&directory), custom);
+        let file = directory.join("window-preferences.json");
+        std::fs::write(&file, "invalid").unwrap();
+        assert_eq!(WindowPreferences::load(&directory), defaults);
+        std::fs::remove_file(file).unwrap();
+        std::fs::remove_dir(directory).unwrap();
+    }
 }

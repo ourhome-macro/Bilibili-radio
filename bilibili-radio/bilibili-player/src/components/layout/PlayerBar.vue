@@ -215,7 +215,7 @@ const track = computed<Track | null>(() => {
 const hasQueue = computed(() => player.queue.length > 0)
 const canPlay = computed(() => track.value !== null && !isLoading.value)
 const canOpenNowPlaying = computed(() => player.hasTrack)
-const isLiked = computed(() => (track.value ? library.isLiked(track.value.bvid) : false))
+const isLiked = computed(() => (track.value ? library.isTrackLiked(track.value) : false))
 const isDesktop = computed(() => window.location.protocol === 'tauri:' || window.location.hostname === 'tauri.localhost')
 
 const MODE_META: Record<PlayMode, { icon: string; label: string }> = {

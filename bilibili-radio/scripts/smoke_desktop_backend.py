@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import time
 from urllib.error import URLError
-from urllib.request import ProxyHandler, build_opener
+from urllib.request import ProxyHandler, Request, build_opener
 
 
 def main() -> None:
@@ -50,7 +50,15 @@ def main() -> None:
             with opener.open(f"http://127.0.0.1:{port}/health/live", timeout=2) as response:
                 if not json.load(response).get("success"):
                     raise RuntimeError("Packaged backend liveness failed")
-            print("Packaged backend liveness and database readiness: OK")
+            origin = "http://tauri.localhost"
+            request = Request(f"http://127.0.0.1:{port}/api/session/me", headers={"Origin": origin})
+            with opener.open(request, timeout=3) as response:
+                session = json.load(response).get("data", {})
+                if not session.get("authenticated") or session.get("oidcEnabled") is not False:
+                    raise RuntimeError("First desktop session was not authenticated locally")
+                if response.headers.get("Access-Control-Allow-Origin") != origin:
+                    raise RuntimeError("Desktop webview cannot access the session")
+            print("Packaged backend readiness, first desktop session and CORS: OK")
         finally:
             if process.poll() is None:
                 if os.name == "nt":

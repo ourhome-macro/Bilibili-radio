@@ -28,6 +28,7 @@ import {
 import { streamingAudioPlayer } from '@/audio/StreamingAudioPlayer'
 import { useLibraryStore } from '@/stores/libraryStore'
 import { useAuthStore } from '@/stores/authStore'
+import { TrackIndex } from '@/utils/trackIndex'
 import { ProgressOutbox, playbackTrackId, newerResume, resumeSeconds, PROGRESS_TTL_MS, type ProgressEvent, type ResumePoint } from '@/audio/playbackProgress'
 
 const PLAY_MODES: PlayMode[] = ['order', 'loop', 'single', 'shuffle']
@@ -35,6 +36,7 @@ const AUDIO_QUALITIES: AudioQualityPreference[] = ['auto', '64k', '132k', '192k'
 const PLAYBACK_SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2]
 const QUEUE_STORAGE_KEY = 'bili-radio:player-queue'
 const SETTINGS_STORAGE_KEY = 'bili-radio:player-settings'
+const DEFAULT_VOLUME = 0.8
 const QUEUE_SAVE_DEBOUNCE_MS = 300
 const RECENT_RECORD_RATIO = 0.1
 const QUICK_SKIP_SECONDS = 15
@@ -70,7 +72,7 @@ function loadQueueSnapshot(): PlayerQueueSnapshot {
   }
 }
 
-function loadSettingsSnapshot(): { audioQualityPreference: AudioQualityPreference; playbackSpeed: number } {
+function loadSettingsSnapshot(): { audioQualityPreference: AudioQualityPreference; playbackSpeed: number; volume: number; isMuted: boolean } {
   try {
     const raw = localStorage.getItem(SETTINGS_STORAGE_KEY)
     const parsed = raw ? JSON.parse(raw) : {}
@@ -78,9 +80,11 @@ function loadSettingsSnapshot(): { audioQualityPreference: AudioQualityPreferenc
     return {
       audioQualityPreference: isAudioQuality(parsed.audioQualityPreference) ? parsed.audioQualityPreference : 'auto',
       playbackSpeed: isPlaybackSpeed(playbackSpeed) ? playbackSpeed : 1,
+      volume: Number.isFinite(parsed.volume) && parsed.volume >= 0 && parsed.volume <= 1 ? parsed.volume : DEFAULT_VOLUME,
+      isMuted: parsed.isMuted === true,
     }
   } catch {
-    return { audioQualityPreference: 'auto', playbackSpeed: 1 }
+    return { audioQualityPreference: 'auto', playbackSpeed: 1, volume: DEFAULT_VOLUME, isMuted: false }
   }
 }
 
@@ -101,8 +105,9 @@ export const usePlayerStore = defineStore('player', () => {
   const status = ref<PlayerStatus>('idle')
   const currentTime = ref(0)
   const duration = ref(0)
-  const volume = ref(0.8)
-  const isMuted = ref(false)
+  const volume = ref(initialSettingsSnapshot.volume)
+  const isMuted = ref(initialSettingsSnapshot.isMuted)
+  let lastAudibleVolume = volume.value || DEFAULT_VOLUME
   const bufferLevel = ref(0)
   const videoInfo = ref<VideoInfo | null>(null)
   const errorMessage = ref<string | null>(null)
@@ -212,6 +217,8 @@ export const usePlayerStore = defineStore('player', () => {
     autoplaySeq = null
     if (progressTimer) clearInterval(progressTimer)
     progressTimer = null
+    if (queueSaveTimer) clearTimeout(queueSaveTimer)
+    queueSaveTimer = null
     streamingAudioPlayer.pause()
     await Promise.all([flushProgress('quit'), persistQueueRemote()])
   }
@@ -245,15 +252,15 @@ export const usePlayerStore = defineStore('player', () => {
   const desktopLyricText = computed(() => activeSubtitleLine.value?.text || '-')
 
   watch(
-    [queue, currentIndex, playMode],
+    [() => queue.value.slice(), currentIndex, playMode],
     () => {
+      if (suppressQueueRemoteSync) return
       const snapshot = currentQueueSnapshot()
       saveQueueSnapshotLocal(snapshot)
-      if (queueRestored && queueBackendAvailable.value && !suppressQueueRemoteSync) {
+      if (queueRestored) {
         scheduleQueueRemoteSave(snapshot)
       }
-    },
-    { deep: true }
+    }
   )
 
   function currentQueueSnapshot(updatedAt = new Date().toISOString()): PlayerQueueSnapshot {
@@ -267,7 +274,8 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   function saveQueueSnapshotLocal(snapshot: PlayerQueueSnapshot) {
-    localStorage.setItem(QUEUE_STORAGE_KEY, JSON.stringify(snapshot))
+    try { localStorage.setItem(QUEUE_STORAGE_KEY, JSON.stringify(snapshot)) }
+    catch { queueSyncError.value = '本机存储空间不足，暂时无法缓存播放队列' }
   }
 
   function applyQueueSnapshot(snapshot: PlayerQueueSnapshot) {
@@ -283,9 +291,9 @@ export const usePlayerStore = defineStore('player', () => {
       updatedAt: snapshot.updatedAt ?? new Date().toISOString(),
     })
     syncRestoredCurrentTrack()
-    window.setTimeout(() => {
+    queueMicrotask(() => {
       suppressQueueRemoteSync = false
-    }, 0)
+    })
   }
 
   async function restorePersistedQueue() {
@@ -419,6 +427,8 @@ export const usePlayerStore = defineStore('player', () => {
     })
 
     streamingAudioPlayer.setVolume(volume.value)
+    if (isMuted.value) streamingAudioPlayer.mute()
+    else streamingAudioPlayer.unmute()
     streamingAudioPlayer.setPlaybackRate(playbackSpeed.value)
     void restorePersistedSettings()
 
@@ -439,14 +449,18 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   async function restorePersistedSettings() {
+    const quality = audioQualityPreference.value
+    const speed = playbackSpeed.value
     try {
       const settings = await fetchSettings()
       settingsBackendAvailable.value = true
       settingsSyncError.value = null
-      audioQualityPreference.value = isAudioQuality(settings.audioQualityPreference)
-        ? settings.audioQualityPreference
-        : audioQualityPreference.value
-      playbackSpeed.value = isPlaybackSpeed(Number(settings.playbackSpeed)) ? Number(settings.playbackSpeed) : 1
+      if (audioQualityPreference.value === quality && isAudioQuality(settings.audioQualityPreference)) {
+        audioQualityPreference.value = settings.audioQualityPreference
+      }
+      if (playbackSpeed.value === speed && isPlaybackSpeed(Number(settings.playbackSpeed))) {
+        playbackSpeed.value = Number(settings.playbackSpeed)
+      }
       saveSettingsSnapshotLocal()
       streamingAudioPlayer.setPlaybackRate(playbackSpeed.value)
     } catch (error) {
@@ -457,13 +471,16 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   function saveSettingsSnapshotLocal() {
-    localStorage.setItem(
-      SETTINGS_STORAGE_KEY,
-      JSON.stringify({
+    try {
+      localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify({
         audioQualityPreference: audioQualityPreference.value,
         playbackSpeed: playbackSpeed.value,
-      })
-    )
+        volume: volume.value,
+        isMuted: isMuted.value,
+      }))
+    } catch {
+      settingsSyncError.value = '无法保存本机播放设置，请检查可用存储空间'
+    }
   }
 
   function setError(message: string) {
@@ -597,7 +614,8 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   function enqueueTracks(tracks: Track[]) {
-    const toAdd = tracks.filter((track) => !queue.value.some((candidate) => isSameTrack(candidate, track)))
+    const existing = new TrackIndex(queue.value)
+    const toAdd = tracks.filter(track => existing.add(track))
     if (toAdd.length === 0) return 0
     const shouldStart = currentIndex.value === -1
     queue.value.push(...toAdd)
@@ -861,12 +879,21 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   function setVolume(value: number) {
-    volume.value = value
-    streamingAudioPlayer.setVolume(value)
+    if (!Number.isFinite(value)) return
+    volume.value = Math.max(0, Math.min(1, value))
+    streamingAudioPlayer.setVolume(volume.value)
+    if (volume.value > 0) {
+      lastAudibleVolume = volume.value
+      if (isMuted.value) streamingAudioPlayer.unmute()
+      isMuted.value = false
+    }
+    saveSettingsSnapshotLocal()
   }
 
   function toggleMute() {
+    if (volume.value === 0) return setVolume(lastAudibleVolume)
     isMuted.value = streamingAudioPlayer.toggleMute()
+    saveSettingsSnapshotLocal()
   }
 
   /** 把文件名里的非法字符替换成下划线 */
@@ -1175,7 +1202,7 @@ export const usePlayerStore = defineStore('player', () => {
       .then((settings) => {
         settingsBackendAvailable.value = true
         settingsSyncError.value = null
-        if (isAudioQuality(settings.audioQualityPreference)) {
+        if (audioQualityPreference.value === value && isAudioQuality(settings.audioQualityPreference)) {
           audioQualityPreference.value = settings.audioQualityPreference
           saveSettingsSnapshotLocal()
         }
@@ -1196,7 +1223,7 @@ export const usePlayerStore = defineStore('player', () => {
       .then((settings) => {
         settingsBackendAvailable.value = true
         settingsSyncError.value = null
-        if (isPlaybackSpeed(Number(settings.playbackSpeed))) {
+        if (playbackSpeed.value === normalized && isPlaybackSpeed(Number(settings.playbackSpeed))) {
           playbackSpeed.value = Number(settings.playbackSpeed)
           streamingAudioPlayer.setPlaybackRate(playbackSpeed.value)
           saveSettingsSnapshotLocal()

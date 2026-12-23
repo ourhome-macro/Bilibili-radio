@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({
   api: { resume: vi.fn(), save: vi.fn(), stream: vi.fn() },
   audio: { time: 0, onPlay: null as null | ((playing: boolean) => void), onReady: null as null | (() => void),
     onTime: null as null | ((time: number, duration: number) => void), onEnd: null as null | (() => void),
-    load: vi.fn(), play: vi.fn(), stop: vi.fn() },
+    load: vi.fn(), play: vi.fn(), stop: vi.fn(), volume: vi.fn(), muted: false },
 }))
 const tracks = [123, 456].map((cid, i) => ({ trackId: `bili:BV1Q541167Qg:cid:${cid}`, bvid: 'BV1Q541167Qg', cid,
   title: `Episode ${i}`, owner: '', cover: '', duration: 600 }))
@@ -35,7 +35,9 @@ vi.mock('@/audio/StreamingAudioPlayer', () => ({ streamingAudioPlayer: {
   loadStream: mocks.audio.load, play: mocks.audio.play, stop: mocks.audio.stop,
   resume: () => mocks.audio.onPlay?.(true), pause: () => mocks.audio.onPlay?.(false),
   seek: (time: number) => { mocks.audio.time = time }, getCurrentTime: () => mocks.audio.time,
-  setVolume: vi.fn(), setPlaybackRate: vi.fn(), destroy: vi.fn(), toggleMute: vi.fn(),
+  setVolume: mocks.audio.volume, setPlaybackRate: vi.fn(), destroy: vi.fn(),
+  mute: () => { mocks.audio.muted = true }, unmute: () => { mocks.audio.muted = false },
+  toggleMute: () => (mocks.audio.muted = !mocks.audio.muted),
 } }))
 
 async function settle() { for (let i = 0; i < 30; i++) await Promise.resolve() }
@@ -55,6 +57,51 @@ beforeEach(async () => {
   await player.initialize()
 })
 afterEach(async () => { player.disconnect(); await settle(); player.$dispose(); vi.useRealTimers() })
+
+async function restart() {
+  player.disconnect()
+  player.$dispose()
+  setActivePinia(createPinia())
+  player = usePlayerStore()
+  await player.initialize()
+  await settle()
+}
+
+describe('local player preferences', () => {
+  it('restores custom gain and mute independently of remote settings', async () => {
+    player.setVolume(0.27)
+    player.toggleMute()
+    player.setPlaybackSpeed(1.25)
+    await restart()
+    expect(player.volume).toBe(0.27)
+    expect(mocks.audio.volume).toHaveBeenLastCalledWith(0.27)
+    expect(player.isMuted && mocks.audio.muted).toBe(true)
+    player.setVolume(0.39)
+    expect(mocks.audio.muted).toBe(false)
+    await restart()
+    expect(player.volume).toBe(0.39)
+    expect(player.isMuted).toBe(false)
+  })
+
+  it('keeps zero, rejects invalid values and restores an audible volume on click', async () => {
+    player.setVolume(-1)
+    player.setVolume(NaN)
+    await restart()
+    expect(player.volume).toBe(0)
+    player.toggleMute()
+    expect(player.volume).toBeGreaterThan(0)
+    localStorage.setItem('bili-radio:player-settings', '{"volume":"1","isMuted":"yes"}')
+    await restart()
+    expect(player.volume).toBe(0.8)
+    expect(player.isMuted).toBe(false)
+  })
+
+  it('deduplicates existing and repeated episodes in one bulk enqueue', () => {
+    const next = { ...tracks[0], trackId: 'episode-three', cid: 789 }
+    expect(player.enqueueTracks([tracks[1], next, next, { ...next, trackId: undefined }])).toBe(1)
+    expect(player.queue.map(track => track.cid)).toEqual([123, 456, 789])
+  })
+})
 
 describe('player control and resume integration', () => {
   it('restores paused preview and starts at the saved position only when media is ready', async () => {

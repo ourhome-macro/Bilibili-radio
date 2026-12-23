@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { TrackIndex } from '@/utils/trackIndex'
 import {
   addLikeTrack,
   addPlaylistItemsRemote,
@@ -207,12 +208,10 @@ export const useLibraryStore = defineStore('library', () => {
     }
   }
 
-  function isLiked(bvid: string): boolean {
-    return likes.value.some((t) => t.bvid === bvid)
-  }
+  const likedTracks = computed(() => new TrackIndex(likes.value))
 
   function isTrackLiked(track: Track): boolean {
-    return likes.value.some((t) => isSameTrack(t, track))
+    return likedTracks.value.has(track)
   }
 
   function toggleLike(track: Track) {
@@ -396,13 +395,8 @@ export const useLibraryStore = defineStore('library', () => {
   }
 
   function mergeTracks(primary: Track[], fallback: Track[]): Track[] {
-    const result = [...primary]
-    for (const track of fallback) {
-      if (!result.some((item) => isSameTrack(item, track))) {
-        result.push(track)
-      }
-    }
-    return result
+    const existing = new TrackIndex(primary)
+    return [...primary, ...fallback.filter(track => existing.add(track))]
   }
 
   function mergePlaylists(primary: Playlist[], fallback: Playlist[]): Playlist[] {
@@ -451,7 +445,6 @@ export const useLibraryStore = defineStore('library', () => {
     addRecent,
     clearRecent,
     removeRecent,
-    isLiked,
     isTrackLiked,
     toggleLike,
     moveLikeItem,

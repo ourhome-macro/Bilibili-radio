@@ -100,7 +100,7 @@
           :index="i"
           :is-current="isCurrent(track)"
           :is-playing="isPlaying && isCurrent(track)"
-          :is-liked="library.isLiked(track.bvid)"
+          :is-liked="library.isTrackLiked(track)"
           @play="player.playList(filteredActiveTracks, i)"
           @like="library.toggleLike(track)"
           @enqueue="player.enqueue(track)"

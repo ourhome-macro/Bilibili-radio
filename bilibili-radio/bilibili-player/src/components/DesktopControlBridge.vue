@@ -9,6 +9,7 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { usePlayerStore } from '@/stores/playerStore'
 import { useUiStore } from '@/stores/uiStore'
+import { isDesktopRuntime } from '@/desktop/runtime'
 
 const player = usePlayerStore()
 const ui = useUiStore()
@@ -17,10 +18,11 @@ let unlisten: (() => void) | undefined
 let disposed = false
 
 onMounted(async () => {
-  if (window.location.hostname !== 'tauri.localhost' && window.location.protocol !== 'tauri:') return
+  if (!isDesktopRuntime()) return
   const { listen } = await import('@tauri-apps/api/event')
   const { invoke } = await import('@tauri-apps/api/core')
   const remove = await listen<string>('desktop:control', async ({ payload }) => {
+    if (payload !== 'quit' && !player.isInitialized) return
     switch (payload) {
       case 'toggle-play': player.togglePlayPause(); break
       case 'prev': player.prev(); break
@@ -29,7 +31,7 @@ onMounted(async () => {
       case 'lyrics-close': ui.setLyricsOverlayEnabled(false); break
       case 'checkpoint': void player.flushProgress(); break
       case 'quit':
-        try { await player.prepareForExit() }
+        try { if (player.isInitialized) await player.prepareForExit() }
         finally { await invoke('finish_desktop_exit') }
         break
     }
