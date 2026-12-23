@@ -100,8 +100,18 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           bash ./gradlew --no-daemon -PversionName="$VERSION" -PversionCode="$((300 + GITHUB_RUN_NUMBER))" \
-            testDebugUnitTest lintDebug assembleRelease
+            testDebugUnitTest lintDebug assembleDebug assembleRelease
           test -s app/build/outputs/apk/release/app-release-unsigned.apk
+      - name: Launch on Android 15 and check shared video input
+        timeout-minutes: 10
+        run: bash ../.github/scripts/smoke-android.sh
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: android-smoke
+          path: ${{ runner.temp }}/android-smoke/*
+          if-no-files-found: ignore
+          retention-days: 7
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: android-unsigned
