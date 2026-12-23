@@ -30,6 +30,10 @@
             </intent-filter>
         </activity>
         <activity
+            android:name=".PlaylistActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+        <activity
             android:name=".LoginActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
