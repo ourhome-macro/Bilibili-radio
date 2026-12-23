@@ -94,7 +94,10 @@ jobs:
         id: version
         run: python3 ../bilibili-radio/scripts/check_desktop_version.py
       - name: Install Android SDK packages
-        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+        run: |
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          "$tools/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0'
+          echo "$tools" >> "$GITHUB_PATH"
       - name: Run unit tests, lint and assemble release without signing credentials
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -243,7 +246,7 @@ jobs:
           path: unsigned
       - name: Prepare Android signing tools
         if: steps.check.outputs.publish == 'true'
-        run: sdkmanager 'build-tools;35.0.0'
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"'
       - name: Sign and verify APK, version, certificate and both checksums
         if: steps.check.outputs.publish == 'true'
         env:
@@ -266,6 +269,7 @@ jobs:
           [[ "$fingerprint" == 51d2ece6d5c81cc98d15e4a399910cd43018f0e9b995b60b0ae107b258c71a65 ]]
           "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
           grep -F "package: name='com.ourhome.biliradio'" "$RUNNER_TEMP/badging.txt" | grep -F "versionName='$VERSION'"
+          sed -i 's/\r$//' SHA256SUMS.txt
           sha256sum "$apk" >> SHA256SUMS.txt
           sha256sum --check SHA256SUMS.txt
           jq --arg digest "$fingerprint" --argjson code "$((300 + GITHUB_RUN_NUMBER))" \
