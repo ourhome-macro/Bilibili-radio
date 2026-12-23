@@ -17,7 +17,11 @@ final class BiliData {
     private static final Pattern SHORT = Pattern.compile("(?i)(?<![a-z0-9.])(?:https?://)?b23\\.tv/([a-z0-9]+)");
 
     record VideoRef(String bvid, int page) {}
-    record Video(String bvid, String title, String owner, String cover, String duration) {}
+    record Video(String bvid, String title, String owner, String cover, String duration, long ownerMid) {
+        Video(String bvid, String title, String owner, String cover, String duration) {
+            this(bvid, title, owner, cover, duration, 0);
+        }
+    }
     record Folder(long id, String title, int count, String cover) {}
     record Page(List<Video> videos, boolean more) {}
     record User(long mid, String name) {}
@@ -95,6 +99,11 @@ final class BiliData {
                 || host.endsWith(".akamaized.net") || host.endsWith(".hdslb.com") ? secure : "";
     }
 
+    static String plain(String value) {
+        return value.replaceAll("(?i)</?em\\b[^>]*>", "").replace("&quot;", "\"").replace("&#39;", "'")
+                .replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
+    }
+
     static Page videos(JSONObject data, int page, boolean favorites) {
         JSONArray items = data.optJSONArray(favorites ? "medias" : "result");
         List<Video> videos = new ArrayList<>();
@@ -106,10 +115,10 @@ final class BiliData {
                 if (!Track.BV.matcher(bvid).matches()) continue;
                 JSONObject upper = item.optJSONObject("upper");
                 String name = upper == null ? item.optString("author") : upper.optString("name");
-                String title = item.optString("title").replaceAll("(?i)</?em\\b[^>]*>", "")
-                        .replace("&quot;", "\"").replace("&#39;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
+                String title = plain(item.optString("title"));
+                long ownerMid = upper == null ? item.optLong("mid") : upper.optLong("mid");
                 String duration = favorites ? Track.time(item.optInt("duration")) : item.optString("duration");
-                videos.add(new Video(bvid, title, name, cover(item.optString(favorites ? "cover" : "pic")), duration));
+                videos.add(new Video(bvid, title, name, cover(item.optString(favorites ? "cover" : "pic")), duration, ownerMid));
             }
         }
         boolean more = favorites ? data.optBoolean("has_more") : page < data.optInt("numPages", page);

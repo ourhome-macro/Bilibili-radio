@@ -9,8 +9,12 @@ import java.util.List;
 import java.util.Locale;
 import java.util.regex.Pattern;
 
-record Track(String bvid, long cid, String title, String owner, String cover, int duration, int part) {
+record Track(String bvid, long cid, String title, String owner, String cover, int duration, int part, long ownerMid) {
     static final Pattern BV = Pattern.compile("[Bb][Vv][a-zA-Z0-9]{10}");
+
+    Track(String bvid, long cid, String title, String owner, String cover, int duration, int part) {
+        this(bvid, cid, title, owner, cover, duration, part, 0);
+    }
 
     String id() {
         return bvid + ":" + cid;
@@ -37,7 +41,7 @@ record Track(String bvid, long cid, String title, String owner, String cover, in
         JSONArray result = new JSONArray();
         for (Track track : tracks) {
             result.put(new JSONArray().put(track.bvid).put(track.cid).put(track.title).put(track.owner)
-                    .put(track.cover).put(track.duration).put(track.part));
+                    .put(track.cover).put(track.duration).put(track.part).put(track.ownerMid));
         }
         return result.toString();
     }
@@ -50,7 +54,7 @@ record Track(String bvid, long cid, String title, String owner, String cover, in
                 JSONArray item = items.optJSONArray(index);
                 if (item == null || !BV.matcher(item.optString(0)).matches() || item.optLong(1) <= 0) continue;
                 result.add(new Track(item.optString(0), item.optLong(1), item.optString(2), item.optString(3),
-                        BiliData.cover(item.optString(4)), item.optInt(5), item.optInt(6)));
+                        BiliData.cover(item.optString(4)), item.optInt(5), item.optInt(6), item.optLong(7)));
             }
         } catch (JSONException invalid) {
             return new ArrayList<>();
@@ -66,10 +70,11 @@ record Track(String bvid, long cid, String title, String owner, String cover, in
         String picture = BiliData.cover(video.optString("pic"));
         JSONObject account = video.optJSONObject("owner");
         String owner = account == null ? "" : account.optString("name");
+        long ownerMid = account == null ? 0 : account.optLong("mid");
         JSONArray pages = video.optJSONArray("pages");
         if (pages == null || pages.length() == 0) {
             if (video.optLong("cid") > 0) {
-                tracks.add(new Track(bvid, video.optLong("cid"), title, owner, picture, video.optInt("duration"), 0));
+                tracks.add(new Track(bvid, video.optLong("cid"), title, owner, picture, video.optInt("duration"), 0, ownerMid));
             }
             return tracks;
         }
@@ -79,7 +84,7 @@ record Track(String bvid, long cid, String title, String owner, String cover, in
             int part = pages.length() > 1 ? page.optInt("page", index + 1) : 0;
             String name = page.optString("part", "").trim();
             tracks.add(new Track(bvid, page.optLong("cid"), part > 0 && !name.isEmpty() ? name : title,
-                    owner, picture, page.optInt("duration"), part));
+                    owner, picture, page.optInt("duration"), part, ownerMid));
         }
         return tracks;
     }

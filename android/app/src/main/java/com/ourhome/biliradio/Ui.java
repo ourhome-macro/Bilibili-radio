@@ -10,6 +10,8 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -19,13 +21,13 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 
 final class Ui {
-    static final int INK = 0xff20262f;
-    static final int MUTED = 0xff646b76;
-    static final int CORAL = 0xffef5269;
-    static final int RED = 0xffbf304d;
-    static final int BLUSH = 0xffffe5e9;
+    static final int INK = 0xff18181b;
+    static final int MUTED = 0xff656572;
+    static final int CORAL = 0xfffb7299;
+    static final int RED = 0xffb62d5c;
+    static final int BLUSH = 0xffffe9f1;
     static final int WHITE = 0xffffffff;
-    static final int PAPER = 0xfff6f6f3;
+    static final int PAPER = 0xfff5f6f8;
     static final int FILL = ViewGroup.LayoutParams.MATCH_PARENT;
     static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
     private final Activity activity;
@@ -65,6 +67,22 @@ final class Ui {
         return column;
     }
 
+    HorizontalScrollView rail(LinearLayout content) {
+        HorizontalScrollView rail = new HorizontalScrollView(activity);
+        rail.setHorizontalScrollBarEnabled(false);
+        rail.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        rail.addView(content);
+        return rail;
+    }
+
+    ImageView artwork(int radius) {
+        ImageView image = new ImageView(activity);
+        image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        image.setBackground(background(CORAL, radius));
+        image.setClipToOutline(true);
+        return image;
+    }
+
     static LinearLayout.LayoutParams stretch() {
         return new LinearLayout.LayoutParams(0, WRAP, 1f);
     }
@@ -77,6 +95,12 @@ final class Ui {
         GradientDrawable shape = new GradientDrawable();
         shape.setCornerRadius(dp(radius));
         shape.setColor(color);
+        return shape;
+    }
+
+    GradientDrawable gradient(int start, int end, int radius) {
+        GradientDrawable shape = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{start, end});
+        shape.setCornerRadius(dp(radius));
         return shape;
     }
 

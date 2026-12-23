@@ -27,6 +27,8 @@ final class PublicPlaylists {
     private static final String NET = "https://music.163.com";
     private static final String DESKTOP = "https://www.kugou.com/yy/special/single/";
     private static final String MOBILE_LIST = "https://m.kugou.com/songlist/";
+    private static final String PUBLIC_SONGS = "https://mobiles.kugou.com/api/v3/special/song?specialid=";
+    private static final int PAGE_SIZE = 100;
     private static final String HELP = "未能读取公开歌单，请检查链接和公开状态，或改用完整的 TXT、CSV、JSON 曲目清单";
     private static final Pattern LINK = Pattern.compile("(?i)https?://[^\\s<>\"'，。！；、【】《》（）]+");
     private static final Pattern NET_ID = Pattern.compile("(?i)/(?:playlist|toplist)(?:/(\\d{1,19})|/?\\?)");
@@ -122,7 +124,7 @@ final class PublicPlaylists {
                 String target = page.redirect;
                 if (target == null) {
                     if (!net && MOBILE_DATA.matcher(page.body).find()) return mobileList(page.body);
-                    if (!net && INFO.matcher(page.body).find()) return desktopList(page.body, 0);
+                    if (!net && INFO.matcher(page.body).find()) return desktopList(page.body, 0, 0);
                     Matcher location = LOCATION.matcher(page.body);
                     if (!location.find()) break;
                     target = location.group(1);
@@ -144,6 +146,8 @@ final class PublicPlaylists {
         String decoded = URLDecoder.decode(url, "UTF-8");
         Matcher collection = COLLECTION.matcher(decoded);
         if (collection.find()) return collection.group(1);
+        Matcher global = Pattern.compile("(?i)[?&#]global_collection_id=(\\d{1,3}_\\d{1,19}_\\d{1,19}_\\d{1,3})(?=[&#]|$)").matcher(decoded);
+        if (global.find()) return "collection_" + global.group(1);
         Matcher path = KUGOU_ID.matcher(URI.create(url).getPath());
         if (path.find()) return path.group(1);
         String special = numeric(decoded, "specialid|special_id");
@@ -236,10 +240,10 @@ final class PublicPlaylists {
     private PlaylistImport.Result extendedList(long special, String name, List<PlaylistImport.Song> songs, int total) throws IOException {
         if (special > 0 && total > songs.size()) {
             try {
-                PlaylistImport.Result extended = desktopList(fetcher.get(DESKTOP + special + ".html").body, total);
+                PlaylistImport.Result extended = desktopList(fetcher.get(DESKTOP + special + ".html").body, total, special);
                 if (extended.songs().size() > songs.size()) return extended;
             } catch (IOException | JSONException unavailable) {
-                if (songs.isEmpty()) throw new IOException(HELP);
+                return publicSongs(special, name, songs, total);
             }
         }
         return PlaylistImport.result(name, songs, total, total == 0);
@@ -249,23 +253,59 @@ final class PublicPlaylists {
         String html = fetcher.get(DESKTOP + id + ".html").body;
         if (!(embedded(html, INFO) instanceof JSONObject info)) throw new IOException(HELP);
         String encoded = info.optString("encode_gcid");
+        long special = info.optLong("id");
+        if (special <= 0 && id.matches("[0-9]{1,18}")) special = Long.parseLong(id);
         int count = 0;
         if (GCID.matcher(encoded).matches()) {
             try {
                 Object output = embedded(fetcher.get(MOBILE_LIST + encoded + "/").body, MOBILE_DATA);
-                if (output instanceof JSONObject object) count = object.getJSONObject("info").getJSONObject("listinfo").optInt("count");
+                if (output instanceof JSONObject object) {
+                    JSONObject list = object.getJSONObject("info").getJSONObject("listinfo");
+                    count = list.optInt("count");
+                    if (special <= 0) special = list.optLong("specialid");
+                }
             } catch (IOException | JSONException unavailable) {
                 count = 0;
             }
         }
-        return desktopList(html, count);
+        return desktopList(html, count, special);
     }
 
-    private static PlaylistImport.Result desktopList(String html, int total) throws IOException, JSONException {
+    private PlaylistImport.Result desktopList(String html, int total, long special) throws IOException, JSONException {
         if (!(embedded(html, INFO) instanceof JSONObject info) || !(embedded(html, TRACKS) instanceof JSONArray tracks)) {
             throw new IOException(HELP);
         }
         List<PlaylistImport.Song> songs = PlaylistImport.songs(tracks);
-        return PlaylistImport.result(info.optString("name", "酷狗歌单"), songs, total, total == 0 && songs.size() >= 30);
+        if (special <= 0) special = info.optLong("id");
+        return publicSongs(special, info.optString("name", "酷狗歌单"), songs, total);
+    }
+
+    private PlaylistImport.Result publicSongs(long special, String name, List<PlaylistImport.Song> preview, int total) throws IOException {
+        if (special <= 0 || (total > 0 && total <= preview.size())) {
+            return PlaylistImport.result(name, preview, total, total == 0 && preview.size() >= 30);
+        }
+        List<PlaylistImport.Song> songs = new ArrayList<>();
+        Set<List<PlaylistImport.Song>> seen = new HashSet<>();
+        int reported = 0;
+        for (int page = 1; page <= PlaylistImport.MAX_SONGS / PAGE_SIZE; page++) {
+            if (Thread.currentThread().isInterrupted()) throw new IOException("已取消导入");
+            String url = PUBLIC_SONGS + special + "&page=" + page + "&pagesize=" + PAGE_SIZE;
+            try {
+                JSONObject body = new JSONObject(fetcher.get(url).body);
+                if (body.optInt("status") != 1) break;
+                JSONObject data = body.getJSONObject("data");
+                JSONArray items = data.getJSONArray("info");
+                if (items.length() == 0 || items.length() > PAGE_SIZE) break;
+                List<PlaylistImport.Song> chunk = PlaylistImport.songs(items);
+                if (chunk.isEmpty() || !seen.add(chunk)) break;
+                songs.addAll(chunk);
+                reported = Math.max(reported, data.optInt("total"));
+                if (items.length() < PAGE_SIZE || page * PAGE_SIZE >= Math.max(reported, total)) break;
+            } catch (IOException | JSONException unavailable) {
+                break;
+            }
+        }
+        List<PlaylistImport.Song> best = songs.size() > preview.size() ? songs : preview;
+        return PlaylistImport.result(name, best, Math.max(total, reported), reported == 0 && total == 0 && best.size() >= 30);
     }
 }

@@ -21,6 +21,7 @@ public class PlaylistImportTest {
     private static final String COLLECTION = "https://www.kugou.com/yy/special/single/collection_3_5001_19_0.html";
     private static final String MOBILE = "https://m.kugou.com/songlist/gcid_3abc9/";
     private static final String CLOUD = "https://music.163.com/#/playlist?id=90123&creatorId=110";
+    private static final String SONGS = "https://mobiles.kugou.com/api/v3/special/song?specialid=678&page=";
     private static final String DESKTOP_HTML = """
             <script>var data=[{"songname":"风","singername":"小星"},{"audio_name":"云","author_name":"小雨"}],specialData={};
             var specialInfo = {"name":"路上","encode_gcid":"gcid_3abc9"};</script>
@@ -63,6 +64,7 @@ public class PlaylistImportTest {
             case "https://t1.kugou.com/shareA" -> new PublicPlaylists.Page("", KUGOU);
             case COLLECTION -> body(DESKTOP_HTML);
             case MOBILE -> body(MOBILE_HTML);
+            case SONGS + "1&pagesize=100" -> body("{\"status\":0}");
             default -> throw new AssertionError(url);
         });
         PlaylistImport.Result result = source.resolve("https://t1.kugou.com/shareA");
@@ -71,6 +73,44 @@ public class PlaylistImportTest {
         assertEquals("云 小雨", result.songs().get(1).query());
         assertTrue(result.warning().contains("2 / 3"));
         assertEquals(result, source.resolve("https://m.kugou.com/share/zlist.html?global_collection_id=collection_3_5001_19_0"));
+        assertEquals(result, source.resolve("https://www.kugou.com/share/zlist.html?global_collection_id=3_5001_19_0"));
+    }
+
+    private static String songPage(int offset, int count) {
+        List<String> songs = new ArrayList<>();
+        for (int index = offset; index < offset + count; index++) songs.add("{\"filename\":\"歌手 - 曲目" + index + "\"}");
+        return "{\"status\":1,\"data\":{\"total\":105,\"info\":[" + String.join(",", songs) + "]}}";
+    }
+
+    @Test public void kugouUsesPublicPagesBeyondThirtyForSharesAndMobilePreviews() throws Exception {
+        PublicPlaylists source = new PublicPlaylists(url -> switch (url) {
+            case COLLECTION, "https://www.kugou.com/yy/special/single/678.html" -> body(DESKTOP_HTML);
+            case MOBILE -> body(MOBILE_HTML.replace("\"count\":3", "\"count\":105"));
+            case SONGS + "1&pagesize=100" -> body(songPage(1, 100));
+            case SONGS + "2&pagesize=100" -> body(songPage(101, 5));
+            default -> throw new AssertionError(url);
+        });
+        for (String link : List.of(KUGOU, MOBILE, COLLECTION)) {
+            PlaylistImport.Result result = source.resolve(link);
+            assertEquals(105, result.songs().size());
+            assertEquals("曲目31 歌手", result.songs().get(30).query());
+            assertEquals("曲目105 歌手", result.songs().get(104).query());
+            assertTrue(result.warning().isEmpty());
+        }
+    }
+
+    @Test public void kugouRepeatedOrFailedPagesKeepBestAvailablePartialList() throws Exception {
+        for (boolean repeat : List.of(true, false)) {
+            PublicPlaylists source = new PublicPlaylists(url -> switch (url) {
+                case MOBILE -> body(MOBILE_HTML.replace("\"count\":3", "\"count\":105"));
+                case SONGS + "1&pagesize=100" -> body(songPage(1, 100));
+                case SONGS + "2&pagesize=100" -> body(repeat ? songPage(1, 100) : "not json");
+                default -> throw new IOException("页面不可用");
+            });
+            PlaylistImport.Result result = source.resolve(MOBILE);
+            assertEquals(100, result.songs().size());
+            assertTrue(result.warning().contains("100 / 105"));
+        }
     }
 
     @Test public void kugouMobileFallsBackToAvailablePublicSongs() throws Exception {

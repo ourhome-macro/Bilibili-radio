@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Bilibili Radio</string>
-    <color name="coral">#EF5269</color>
+    <string name="playback_channel">音乐播放与锁屏控制</string>
+    <color name="coral">#FB7299</color>
     <style name="RadioTheme" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:colorAccent">@color/coral</item>
-        <item name="android:windowBackground">#F6F6F3</item>
+        <item name="android:windowBackground">#F5F6F8</item>
         <item name="android:fontFamily">sans</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:statusBarColor">@android:color/transparent</item>

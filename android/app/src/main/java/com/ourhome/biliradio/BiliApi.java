@@ -50,11 +50,34 @@ final class BiliApi {
     }
 
     static BiliData.Page search(String text, int page) throws IOException {
-        String path = "/x/web-interface/search/type?search_type=video&page_size=20&page=" + page
+        return BiliData.videos(searchData("video", text, page), page, false);
+    }
+
+    static UpProfile.Results searchUsers(String text, int page) throws IOException {
+        return UpProfile.results(searchData("bili_user", text, page), page);
+    }
+
+    private static JSONObject searchData(String type, String text, int page) throws IOException {
+        String path = "/x/web-interface/search/type?search_type=" + type + "&page_size=20&page=" + page
                 + "&keyword=" + URLEncoder.encode(text, "UTF-8");
+        ensureGuest();
+        return get(path, SEARCH + "/");
+    }
+
+    private static void ensureGuest() throws IOException {
         String cookies = CookieManager.getInstance().getCookie(API + "/");
         if (cookies == null || !cookies.contains("buvid3=")) warmGuest();
-        return BiliData.videos(get(path, SEARCH + "/"), page, false);
+    }
+
+    static UpProfile profile(long mid) throws IOException {
+        return UpProfile.card(get("/x/web-interface/card?mid=" + mid + "&photo=true", HOME), mid);
+    }
+
+    static UpProfile.Posts posts(long mid, String offset) throws IOException {
+        ensureGuest();
+        String path = "/x/polymer/web-dynamic/v1/feed/space?host_mid=" + mid + "&type=video&offset="
+                + URLEncoder.encode(offset, "UTF-8");
+        return UpProfile.feed(get(path, HOME), mid, offset);
     }
 
     static BiliData.VideoRef resolveShort(String link) throws IOException {

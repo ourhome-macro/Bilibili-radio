@@ -20,6 +20,8 @@ import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.BaseAdapter;
+import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ListView;
@@ -49,14 +51,6 @@ import java.util.function.IntFunction;
 public final class PlaylistActivity extends Activity {
     private enum Page { LIBRARY, IMPORT, PREVIEW, DETAIL, SEARCH, PARTS }
     private static final int PICK_FILE = 1;
-    private static final PlaylistMatcher.Source SOURCE = new PlaylistMatcher.Source() {
-        @Override public List<BiliData.Video> search(String query) throws IOException {
-            return BiliApi.search(query, 1).videos();
-        }
-        @Override public List<Track> parts(String bvid) throws IOException {
-            return BiliApi.parts(bvid);
-        }
-    };
 
     private static final class State {
         Page page = Page.LIBRARY;
@@ -67,6 +61,9 @@ public final class PlaylistActivity extends Activity {
         List<PlaylistMatcher.Entry> entries = Collections.emptyList();
         int detailScroll, songIndex, searchScroll, searchPage;
         boolean more;
+        boolean autoMatch = true;
+        boolean extending;
+        long openPlaylist;
         final List<BiliData.Video> videos = new ArrayList<>();
         List<Track> parts = Collections.emptyList();
     }
@@ -84,10 +81,28 @@ public final class PlaylistActivity extends Activity {
     private State state;
     private EditText input;
     private ListView rows;
-    private TextView progress;
     private Future<?> job;
-    private boolean matching;
-    private volatile int generation;
+    private int generation;
+    private PlaylistMatchService matcher;
+    private boolean matcherBound;
+    private TextView matchedCount, matchProgress;
+    private Button matchButton;
+    private LinearLayout playButtons;
+    private int matched;
+    private final PlaylistMatchService.Listener matchListener = this::matchChanged;
+
+    private final ServiceConnection matchConnection = new ServiceConnection() {
+        @Override public void onServiceConnected(ComponentName name, IBinder binder) {
+            matcher = ((PlaylistMatchService.LocalBinder) binder).service();
+            matcher.subscribe(matchListener);
+            updateMatching();
+        }
+
+        @Override public void onServiceDisconnected(ComponentName name) {
+            matcher = null;
+            updateMatching();
+        }
+    };
 
     private final ServiceConnection connection = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
@@ -110,6 +125,7 @@ public final class PlaylistActivity extends Activity {
             state = retained;
         } else {
             state = new State();
+            state.openPlaylist = getIntent().getLongExtra(PlaylistMatchService.PLAYLIST, 0);
             String shared = getIntent().getStringExtra(Intent.EXTRA_TEXT);
             if (shared != null || (saved != null && saved.getBoolean("picking"))) {
                 state.draft = shared == null ? "" : shared;
@@ -121,6 +137,7 @@ public final class PlaylistActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         bound = bindService(new Intent(this, PlaybackService.class).setAction(PlaybackService.LOCAL), connection, BIND_AUTO_CREATE);
+        matcherBound = bindService(new Intent(this, PlaylistMatchService.class), matchConnection, BIND_AUTO_CREATE);
         if (job == null) resumePage();
     }
 
@@ -134,6 +151,10 @@ public final class PlaylistActivity extends Activity {
     @Override protected void onStop() {
         remember();
         cancel();
+        if (matcher != null) matcher.unsubscribe(matchListener);
+        if (matcherBound) unbindService(matchConnection);
+        matcherBound = false;
+        matcher = null;
         if (bound) unbindService(connection);
         bound = false;
         service = null;
@@ -176,13 +197,19 @@ public final class PlaylistActivity extends Activity {
     @Override public void onBackPressed() {
         if (job != null) {
             cancel();
-            if (matching) detail(state.selected);
-            else render();
+            render();
             return;
         }
         switch (state.page) {
             case LIBRARY -> finish();
-            case IMPORT, DETAIL -> library();
+            case IMPORT -> {
+                if (state.extending) {
+                    state.extending = false;
+                    state.draft = "";
+                    detail(state.selected);
+                } else library();
+            }
+            case DETAIL -> library();
             case PREVIEW -> show(Page.IMPORT);
             case SEARCH -> show(Page.DETAIL);
             case PARTS -> show(Page.SEARCH);
@@ -196,24 +223,15 @@ public final class PlaylistActivity extends Activity {
         input = null;
     }
 
-    private interface Work<Result> {
-        Result call(int token) throws Exception;
-    }
-
     private <Result> void task(ExecutorService executor, String label, Callable<Result> work, Consumer<Result> success) {
-        task(executor, label, token -> work.call(), success);
-    }
-
-    private <Result> void task(ExecutorService executor, String label, Work<Result> work, Consumer<Result> success) {
         remember();
         cancel();
         int token = generation;
-        matching = executor == network && state.page == Page.DETAIL;
         clear();
         LinearLayout loading = ui.column();
         loading.setGravity(Gravity.CENTER);
         loading.addView(new ProgressBar(this), ui.dp(42), ui.dp(42));
-        progress = note(label);
+        TextView progress = note(label);
         progress.setGravity(Gravity.CENTER);
         progress.setMaxLines(5);
         loading.addView(progress);
@@ -221,7 +239,7 @@ public final class PlaylistActivity extends Activity {
         content.addView(loading, Ui.remaining());
         job = executor.submit(() -> {
             try {
-                Result result = work.call(token);
+                Result result = work.call();
                 main.post(() -> {
                     if (token != generation) return;
                     job = null;
@@ -240,10 +258,6 @@ public final class PlaylistActivity extends Activity {
                     }
                     render();
                     String reason = failure instanceof IOException ? failure.getMessage() : "操作失败，请检查文件或设备可用空间";
-                    if (failure instanceof BiliApi.Failure api && (api.code == -412 || api.code == -352
-                            || api.code == 412 || api.code == 429)) {
-                        reason = "B 站暂时限制请求，已停止匹配。已完成的结果已保留，请稍后再继续。";
-                    }
                     new AlertDialog.Builder(this).setTitle("操作已停止").setMessage(reason)
                             .setPositiveButton("知道了", null).show();
                 });
@@ -347,6 +361,17 @@ public final class PlaylistActivity extends Activity {
     private void library() {
         task(disk, "读取本地歌单…", store::lists, lists -> {
             state.lists = lists;
+            state.extending = false;
+            long open = state.openPlaylist;
+            state.openPlaylist = 0;
+            if (open > 0) {
+                for (PlaylistStore.Summary playlist : lists) {
+                    if (playlist.id() == open) {
+                        detail(playlist);
+                        return;
+                    }
+                }
+            }
             state.preview = null;
             state.entries = Collections.emptyList();
             state.videos.clear();
@@ -360,7 +385,8 @@ public final class PlaylistActivity extends Activity {
         String text = state.lists.isEmpty() ? "从酷狗概念版、酷狗音乐或网易云音乐迁移歌单。\n可粘贴公开分享、逐行歌单，或选择本地文件。" : "仅保存在本机 · 点歌单管理和匹配曲目";
         list(state.lists.size(), index -> {
             PlaylistStore.Summary playlist = state.lists.get(index);
-            return new Line(playlist.name(), "已匹配 " + playlist.matched() + " / " + playlist.count() + " 首", false);
+            String progress = matcher == null ? "" : matcher.progress(playlist.id());
+            return new Line(playlist.name(), progress.isEmpty() ? "已匹配 " + playlist.matched() + " / " + playlist.count() + " 首" : progress, false);
         }, index -> {
             state.detailScroll = 0;
             detail(state.lists.get(index));
@@ -368,13 +394,14 @@ public final class PlaylistActivity extends Activity {
     }
 
     private void showImport() {
-        header("导入歌单");
+        header(state.extending ? "补全歌单" : "导入歌单");
         ScrollView scroll = new ScrollView(this);
         LinearLayout form = ui.column();
         scroll.addView(form);
-        form.addView(note("粘贴酷狗概念版、酷狗音乐或网易云音乐的公开歌单分享，或每行输入一首歌。只迁移歌名和歌手，不需要其他平台的账号或密码。"));
+        form.addView(note(state.extending ? "重新粘贴原歌单分享，或选择完整清单。核对开头的 " + state.entries.size() + " 首后，只追加缺少的部分，保留已选版本。"
+                : "粘贴酷狗概念版、酷狗音乐或网易云音乐的公开歌单分享，或每行输入一首歌。只迁移歌名和歌手，不需要其他平台的账号或密码。"));
         form.addView(field(state.draft, "公开歌单链接，或：\n歌手 - 歌名\n歌手 - 歌名", true));
-        form.addView(note("先预览，确认后才会保存。不会自动搜索或播放。"));
+        form.addView(note("确认导入后默认自动匹配整单，可在预览时关闭。不会自动播放。"));
         form.addView(ui.button("读取并预览", Ui.WHITE, Ui.INK, () -> {
             String text = input.getText().toString().trim();
             if (text.isEmpty()) input.setError("请先粘贴或输入歌单");
@@ -417,15 +444,28 @@ public final class PlaylistActivity extends Activity {
                     .setPositiveButton("返回", null).show();
             return;
         }
+        if (state.extending) {
+            List<PlaylistImport.Song> additions = PlaylistMatcher.additions(state.entries, result.songs());
+            if (additions.isEmpty()) {
+                render();
+                new AlertDialog.Builder(this).setTitle("没有可安全追加的歌曲")
+                        .setMessage("新清单没有更多歌曲，或开头与原歌单的曲名、歌手、顺序不一致。原歌单未改动，可改用完整清单另建歌单。")
+                        .setPositiveButton("知道了", null).show();
+                return;
+            }
+            result = new PlaylistImport.Result(state.selected.name(), additions, result.warning());
+        }
         state.preview = result;
+        state.autoMatch = true;
         state.name = result.name().trim().isEmpty() ? "新歌单" : result.name();
         show(Page.PREVIEW);
     }
 
     private void showPreview() {
         PlaylistImport.Result preview = state.preview;
-        header("预览 · " + preview.songs().size() + " 首");
+        header((state.extending ? "新增 · " : "预览 · ") + preview.songs().size() + " 首");
         content.addView(field(state.name, "输入歌单名称", false));
+        input.setEnabled(!state.extending);
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(100)});
         TextView warning = note(preview.warning().isEmpty() ? "按原顺序保存，重复曲目也会保留。" : preview.warning());
         if (!preview.warning().isEmpty()) warning.setTextColor(Ui.RED);
@@ -433,19 +473,28 @@ public final class PlaylistActivity extends Activity {
             PlaylistImport.Song song = preview.songs().get(index);
             return new Line((index + 1) + ".  " + song.title(), artist(song), false);
         }, index -> {}, warning, null);
-        content.addView(ui.button("确认创建本地歌单", Ui.WHITE, Ui.INK, () -> {
+        CheckBox automatic = new CheckBox(this);
+        automatic.setText("自动匹配整单 · 用歌名和歌手搜索 B 站，取首条可用结果（多 P 取第一集）");
+        automatic.setTextColor(Ui.INK);
+        automatic.setChecked(state.autoMatch);
+        automatic.setOnCheckedChangeListener((button, checked) -> state.autoMatch = checked);
+        content.addView(automatic, Ui.FILL, Ui.WRAP);
+        content.addView(ui.button(state.extending ? "确认补全歌单" : "确认创建本地歌单", Ui.WHITE, Ui.INK, () -> {
             String name = input.getText().toString().trim();
             if (name.isEmpty()) {
                 input.setError("请填写歌单名称");
                 return;
             }
-            task(disk, "正在保存…", () -> store.create(name, preview.songs()), created -> {
+            PlaylistStore.Summary existing = state.extending ? state.selected : null;
+            task(disk, "正在保存…", () -> store.saveList(name, preview.songs(), existing), created -> {
                 state.draft = "";
+                state.extending = false;
                 state.preview = null;
                 state.page = Page.DETAIL;
                 state.selected = created;
                 state.entries = Collections.emptyList();
                 state.detailScroll = 0;
+                if (state.autoMatch) startMatching(created.id());
                 detail(created);
             });
         }), Ui.FILL, Ui.WRAP);
@@ -465,27 +514,42 @@ public final class PlaylistActivity extends Activity {
 
     private void showDetail() {
         header(state.selected.name()).addView(ui.button("删除", Ui.RED, Ui.PAPER, this::delete));
-        List<Track> playable = PlaylistMatcher.playable(state.entries);
+        matched = PlaylistMatcher.playable(state.entries).size();
         LinearLayout actions = ui.row();
-        actions.addView(ui.text("已匹配 " + playable.size() + " / " + state.entries.size(), 14, Ui.MUTED, true), Ui.stretch());
-        if (playable.size() < state.entries.size()) {
-            actions.addView(ui.button("分批匹配", Ui.RED, Ui.BLUSH, this::confirmBatch));
-        }
+        matchedCount = ui.text("", 14, Ui.MUTED, true);
+        actions.addView(matchedCount, Ui.stretch());
+        actions.addView(ui.button("补全", Ui.MUTED, Ui.PAPER, () -> {
+            if (matcher != null && matcher.matching(state.selected.id())) {
+                toast("请先暂停匹配再补全歌单");
+                return;
+            }
+            remember();
+            state.draft = "";
+            state.extending = true;
+            show(Page.IMPORT);
+        }));
+        matchButton = ui.button("全部匹配", Ui.RED, Ui.BLUSH, () -> {
+            long id = state.selected.id();
+            if (matcher != null && matcher.matching(id)) matcher.pause(id);
+            else startMatching(id);
+        });
+        actions.addView(matchButton);
         content.addView(actions);
+        matchProgress = ui.text("", 14, Ui.RED, false);
+        content.addView(matchProgress);
         list(state.entries.size(), index -> {
             PlaylistMatcher.Entry entry = state.entries.get(index);
             Track track = entry.track();
             String status = track != null ? "已匹配 · " + track.label()
-                    : entry.attempts() == 0 && !entry.song().artist().isEmpty() ? "待匹配" : "待手选";
+                    : entry.attempts() == 0 ? "待匹配" : "未找到 · 点此手选";
             return new Line((index + 1) + ".  " + entry.song().title(), artist(entry.song()) + "  /  " + status, track != null);
-        }, this::songActions, note("点未匹配的歌手动搜索，点已匹配的歌播放或换版本。"), null);
+        }, this::songActions, note("整单匹配取 B 站首条可用结果，不改已选版本。点歌曲可播放或换版本。"), null);
         rows.setSelection(state.detailScroll);
-        if (!playable.isEmpty()) {
-            LinearLayout buttons = ui.row();
-            buttons.addView(ui.button("播放已匹配", Ui.WHITE, Ui.INK, () -> enqueue(playable, true)), Ui.stretch());
-            buttons.addView(ui.button("＋ 追加到队列", Ui.RED, Ui.BLUSH, () -> enqueue(playable, false)), Ui.stretch());
-            content.addView(buttons);
-        }
+        playButtons = ui.row();
+        playButtons.addView(ui.button("播放已匹配", Ui.WHITE, Ui.INK, () -> enqueue(PlaylistMatcher.playable(state.entries), true)), Ui.stretch());
+        playButtons.addView(ui.button("＋ 追加到队列", Ui.RED, Ui.BLUSH, () -> enqueue(PlaylistMatcher.playable(state.entries), false)), Ui.stretch());
+        content.addView(playButtons);
+        updateMatching();
     }
 
     private void enqueue(List<Track> tracks, boolean play) {
@@ -508,45 +572,59 @@ public final class PlaylistActivity extends Activity {
         long id = state.selected.id();
         new AlertDialog.Builder(this).setTitle("删除本地歌单？")
                 .setMessage("将删除「" + state.selected.name() + "」和匹配记录。不会清空队列，也不会修改原平台歌单。")
-                .setNegativeButton("取消", null).setPositiveButton("删除", (dialog, which) ->
-                        task(disk, "删除歌单…", () -> {
-                            store.delete(id);
-                            return store.lists();
-                        }, lists -> {
-                            state.lists = lists;
-                            state.entries = Collections.emptyList();
-                            show(Page.LIBRARY);
-                        })).show();
+                .setNegativeButton("取消", null).setPositiveButton("删除", (dialog, which) -> {
+                    if (matcher != null) matcher.pause(id);
+                    task(disk, "删除歌单…", () -> {
+                        store.delete(id);
+                        return store.lists();
+                    }, lists -> {
+                        state.lists = lists;
+                        state.entries = Collections.emptyList();
+                        show(Page.LIBRARY);
+                    });
+                }).show();
     }
 
-    private void confirmBatch() {
-        new AlertDialog.Builder(this).setTitle("在 B 站匹配下一批？")
-                .setMessage("每次最多 5 首，按顺序发送歌名和歌手。仅采用唯一且相符的单 P；多 P、不同版本或缺少歌手时请手选。优先处理未尝试的歌曲，可随时取消。")
-                .setNegativeButton("取消", null).setPositiveButton("开始匹配", (dialog, which) -> matchBatch()).show();
+    private void startMatching(long id) {
+        try {
+            startForegroundService(new Intent(this, PlaylistMatchService.class).putExtra(PlaylistMatchService.PLAYLIST, id));
+        } catch (IllegalStateException | SecurityException unavailable) {
+            toast("系统暂不允许后台匹配，请回到歌单稍后再试");
+        }
     }
 
-    private void matchBatch() {
-        long id = state.selected.id();
-        List<PlaylistMatcher.Entry> entries = new ArrayList<>(state.entries);
-        task(network, "正在匹配本批第一首…\n取消会保留已完成的结果", token -> {
-            List<PlaylistMatcher.Entry> batch = PlaylistMatcher.batch(entries);
-            int[] counts = new int[2];
-            PlaylistMatcher.run(batch, SOURCE, 1500, () -> token != generation, updated -> {
-                store.save(id, updated);
-                int done = ++counts[0];
-                if (updated.track() != null) counts[1]++;
-                main.post(() -> {
-                    if (token != generation) return;
-                    state.entries.set(updated.position(), updated);
-                    progress.setText(getString(R.string.playlist_progress, done, batch.size(), updated.song().title(),
-                            updated.track() == null ? "待手选" : "已匹配"));
-                });
-            });
-            return counts;
-        }, counts -> {
-            render();
-            toast(counts[0] == 0 ? "没有可自动匹配的歌曲，请手动搜索" : "已检查 " + counts[0] + " 首，匹配 " + counts[1] + " 首");
-        });
+    private void updateMatching() {
+        if (job != null || rows == null) return;
+        if (state.page == Page.LIBRARY) rows.invalidateViews();
+        if (state.page != Page.DETAIL) return;
+        String progress = matcher == null ? "" : matcher.progress(state.selected.id());
+        matchedCount.setText(getString(R.string.playlist_matched, matched, state.entries.size()));
+        matchButton.setText(progress.isEmpty() ? (matched == 0 ? "全部匹配" : "匹配剩余") : "暂停匹配");
+        matchButton.setVisibility(!progress.isEmpty() || matched < state.entries.size() ? View.VISIBLE : View.GONE);
+        matchProgress.setText(progress);
+        matchProgress.setVisibility(progress.isEmpty() ? View.GONE : View.VISIBLE);
+        playButtons.setVisibility(matched == 0 ? View.GONE : View.VISIBLE);
+    }
+
+    private void matchChanged(long id, PlaylistMatcher.Entry entry, String message) {
+        if (state.page == Page.LIBRARY) {
+            if (job == null && !message.isEmpty()) library();
+            else updateMatching();
+            return;
+        }
+        if (state.selected == null || state.selected.id() != id) return;
+        if (entry != null && entry.position() < state.entries.size()) {
+            PlaylistMatcher.Entry previous = state.entries.get(entry.position());
+            if (previous.attempts() < entry.attempts()) {
+                state.entries.set(entry.position(), entry);
+                if (entry.track() != null) matched++;
+                if (state.page == Page.DETAIL && rows != null) rows.invalidateViews();
+            }
+        }
+        if (state.page == Page.DETAIL && !message.isEmpty()) {
+            toast(message);
+            if (job == null) detail(state.selected);
+        } else updateMatching();
     }
 
     private void songActions(int index) {
@@ -555,6 +633,10 @@ public final class PlaylistActivity extends Activity {
         PlaylistMatcher.Entry entry = state.entries.get(index);
         Track track = entry.track();
         if (track == null) {
+            if (matcher != null && matcher.matching(state.selected.id())) {
+                toast("正在自动匹配，暂停后可手选版本");
+                return;
+            }
             chooseVersion();
             return;
         }

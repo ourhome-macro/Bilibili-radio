@@ -37,8 +37,23 @@ adb shell input keyevent 82
 adb shell settings put global window_animation_scale 0
 adb shell settings put global transition_animation_scale 0
 adb shell settings put global animator_duration_scale 0
-adb install -r app/build/outputs/apk/debug/app-debug.apk
 package=com.ourhome.biliradio
+tools="$ANDROID_HOME/build-tools/35.0.0"
+previous="$RUNNER_TEMP/previous.apk"
+curl --fail --location --retry 3 --silent --show-error --max-time 75 \
+  'https://github.com/ourhome-macro/Bilibili-radio/releases/download/v0.3.0/Bilibili.Radio_0.3.0_android.apk' -o "$previous"
+echo "4c346c7c39b9401daf712452adf3014f93d95c27f0a90497fbb9fc3be91ccf93  $previous" | sha256sum --check
+test_key="$RUNNER_TEMP/radio-smoke.p12"
+keytool -genkeypair -alias smoke -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=Radio Emulator' \
+  -keystore "$test_key" -storetype PKCS12 -storepass android -keypass android -noprompt
+test_sign() {
+  "$tools/apksigner" sign --ks "$test_key" --ks-key-alias smoke --ks-pass pass:android \
+    --v4-signing-enabled false --out "$RUNNER_TEMP/$2" "$1"
+}
+test_sign "$previous" previous-debug.apk
+test_sign app/build/outputs/apk/debug/app-debug.apk current-debug.apk
+test_sign app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk checks.apk
+adb install "$RUNNER_TEMP/previous-debug.apk"
 adb shell am start -W -n "$package/.MainActivity"
 
 check_screen() {
@@ -55,16 +70,12 @@ check_screen() {
   return 1
 }
 
-check_screen home 'Bilibili Radio'
-adb shell am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT BV1Q541167Qg -n "$package/.MainActivity"
-check_screen shared 'BV1Q541167Qg'
-
 tap() {
   python3 - "$out/$1.xml" "$2" <<'PY'
 import re, subprocess, sys, xml.etree.ElementTree as xml
 target = sys.argv[2]
 for node in xml.parse(sys.argv[1]).iter('node'):
-    if node.get('text') == target or node.get('class') == target:
+    if target in (node.get('text'), node.get('class'), node.get('content-desc')):
         left, top, right, bottom = map(int, re.findall(r'\d+', node.get('bounds')))
         subprocess.run(['adb', 'shell', 'input', 'tap', str((left + right) // 2), str((top + bottom) // 2)], check=True)
         break
@@ -72,6 +83,40 @@ else:
     sys.exit('Missing control: ' + target)
 PY
 }
+
+check_screen previous 'Bilibili Radio'
+tap previous '歌单'
+check_screen oldlists '＋ 导入'
+tap oldlists '＋ 导入'
+check_screen oldinput '读取并预览'
+tap oldinput 'android.widget.EditText'
+adb shell input text Artist%s-%sOriginal
+if adb shell dumpsys input_method | grep -F 'mInputShown=true' > /dev/null; then
+  adb shell input keyevent KEYCODE_BACK
+fi
+check_screen oldfilled 'Original'
+tap oldfilled '读取并预览'
+check_screen oldpreview '确认创建本地歌单'
+tap oldpreview '确认创建本地歌单'
+check_screen olddetail '已匹配 0 / 1'
+adb shell am force-stop "$package"
+adb install -r "$RUNNER_TEMP/current-debug.apk"
+adb shell pm grant "$package" android.permission.POST_NOTIFICATIONS
+adb shell am start -W -n "$package/.MainActivity"
+check_screen home 'Bilibili Radio'
+tap home '设置'
+check_screen settings '检查更新'
+grep -Fq '播放控制' "$out/settings.xml"
+tap settings '完成'
+check_screen launcher 'Bilibili Radio'
+tap launcher 'UP 主'
+check_screen creators '常用 UP 主'
+tap creators '歌单'
+check_screen upgraded '已匹配 0 / 1'
+adb shell input keyevent KEYCODE_BACK
+check_screen back 'Bilibili Radio'
+adb shell am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT BV1Q541167Qg -n "$package/.MainActivity"
+check_screen shared 'BV1Q541167Qg'
 
 adb shell am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT 'https://music.163.com/playlist?id=90123' -n "$package/.MainActivity"
 check_screen cloud '导入歌单'
@@ -95,11 +140,19 @@ tap filled '读取并预览'
 check_screen preview '确认创建本地歌单'
 grep -Fq 'Morning' "$out/preview.xml"
 grep -Fq 'Evening' "$out/preview.xml"
+grep -Eq 'class="android.widget.CheckBox"[^>]*checked="true"' "$out/preview.xml"
+tap preview 'android.widget.CheckBox'
 tap preview '确认创建本地歌单'
 check_screen detail '已匹配 0 / 2'
+grep -Fq '全部匹配' "$out/detail.xml"
 adb shell am force-stop "$package"
 adb shell am start -W -n "$package/.MainActivity"
 check_screen reopened 'Bilibili Radio'
 tap reopened '歌单'
 check_screen saved '已匹配 0 / 2'
+grep -Fq '已匹配 0 / 1' "$out/saved.xml"
 adb shell pidof "$package"
+adb shell am force-stop "$package"
+adb install -r "$RUNNER_TEMP/checks.apk"
+timeout 90 adb shell am instrument -w "$package.test/$package.RadioDeviceChecks" | tee "$out/device-checks.txt"
+grep -Fq 'RADIO_DEVICE_CHECKS_OK' "$out/device-checks.txt"

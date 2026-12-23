@@ -18,6 +18,7 @@ final class RadioAdapter extends BaseAdapter {
     private final Covers covers;
     private final Library library;
     private final IntConsumer options;
+    private IntConsumer ownerAction;
     private List<?> entries = Collections.emptyList();
     private String current = "";
     private int currentIndex = -1;
@@ -36,6 +37,10 @@ final class RadioAdapter extends BaseAdapter {
         notifyDataSetChanged();
     }
 
+    void setOwnerAction(IntConsumer action) {
+        ownerAction = action;
+    }
+
     void select(Track track, int index) {
         current = track == null ? "" : track.id();
         currentIndex = index;
@@ -46,30 +51,34 @@ final class RadioAdapter extends BaseAdapter {
     @Override public Object getItem(int position) { return entries.get(position); }
     @Override public long getItemId(int position) { return position; }
 
-    private record Row(ImageView cover, TextView title, TextView subtitle, Button more) {}
+    private record Row(ImageView cover, TextView title, TextView owner, TextView subtitle, Button more) {}
 
     private View create(ViewGroup parent) {
         LinearLayout row = ui.row();
-        ui.pad(row, 10, 9);
-        ImageView cover = new ImageView(parent.getContext());
-        cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        cover.setBackground(ui.background(Ui.CORAL, 12));
-        cover.setClipToOutline(true);
-        row.addView(cover, ui.dp(54), ui.dp(54));
+        ui.pad(row, 10, 10);
+        ImageView cover = ui.artwork(12);
+        row.addView(cover, ui.dp(58), ui.dp(58));
         LinearLayout labels = ui.column();
-        ui.pad(labels, 12, 0);
+        labels.setPadding(ui.dp(11), 0, ui.dp(3), 0);
         TextView title = ui.text("", 15, Ui.INK, true);
         title.setMaxLines(2);
+        LinearLayout meta = ui.row();
+        TextView owner = ui.text("", 12, Ui.RED, true);
+        owner.setFocusable(false);
+        owner.setBackground(ui.ripple(Color.TRANSPARENT, 8));
+        owner.setPadding(0, ui.dp(6), ui.dp(6), ui.dp(5));
         TextView subtitle = ui.text("", 12, Ui.MUTED, false);
-        subtitle.setPadding(0, ui.dp(3), 0, 0);
         labels.addView(title);
-        labels.addView(subtitle);
+        meta.addView(owner, Ui.stretch());
+        meta.addView(subtitle);
+        meta.setMinimumHeight(ui.dp(25));
+        labels.addView(meta);
         row.addView(labels, Ui.stretch());
         Button more = ui.button("•••", Ui.MUTED, Color.TRANSPARENT, () -> {});
         more.setFocusable(false);
         ui.pad(more, 0, 0);
-        row.addView(more, ui.dp(44), ui.dp(48));
-        row.setTag(new Row(cover, title, subtitle, more));
+        row.addView(more, ui.dp(42), ui.dp(48));
+        row.setTag(new Row(cover, title, owner, subtitle, more));
         return row;
     }
 
@@ -79,20 +88,26 @@ final class RadioAdapter extends BaseAdapter {
         Row row = (Row) view.getTag();
         Object entry = getItem(position);
         boolean active = false;
+        String owner = "";
         String title;
         String subtitle;
         String cover;
         if (entry instanceof Track track) {
             title = track.label();
             long progress = library.progress(track) / 1000;
-            String time = (progress > 0 ? Track.time(progress) + " / " : "") + Track.time(track.duration());
-            subtitle = time + "  ·  " + track.owner();
+            subtitle = progress > 0 ? "续听 " + Track.time(progress) : Track.time(track.duration());
+            owner = track.owner();
             cover = track.cover();
             active = queue ? position == currentIndex : track.id().equals(current);
         } else if (entry instanceof BiliData.Video video) {
             title = video.title();
-            subtitle = video.duration() + "  ·  " + video.owner();
+            subtitle = video.duration();
+            owner = video.owner();
             cover = video.cover();
+        } else if (entry instanceof UpProfile profile) {
+            title = profile.label();
+            subtitle = profile.stats();
+            cover = profile.face();
         } else {
             BiliData.Folder folder = (BiliData.Folder) entry;
             title = folder.title();
@@ -101,10 +116,18 @@ final class RadioAdapter extends BaseAdapter {
         }
         row.title.setText(title);
         row.title.setTextColor(active ? Ui.RED : Ui.INK);
+        boolean playable = entry instanceof Track || entry instanceof BiliData.Video;
+        row.owner.setVisibility(playable ? View.VISIBLE : View.GONE);
+        row.owner.setText(owner.isEmpty() ? "查看 UP 主 ›" : "UP  " + owner + "  ›");
+        row.owner.setContentDescription("查看 UP 主：" + owner);
+        row.owner.setOnClickListener(button -> { if (ownerAction != null) ownerAction.accept(position); });
+        row.owner.setFocusable(false);
+        row.owner.setClickable(ownerAction != null);
         row.subtitle.setText(subtitle);
+        row.cover.setBackground(ui.background(Ui.CORAL, entry instanceof UpProfile ? 32 : 12));
         covers.bind(row.cover, cover);
-        view.setBackground(ui.background(active ? Ui.BLUSH : Ui.WHITE, 16));
-        row.more.setVisibility(entry instanceof Track ? View.VISIBLE : View.GONE);
+        view.setBackground(ui.ripple(active ? Ui.BLUSH : Ui.WHITE, 16));
+        row.more.setVisibility(playable ? View.VISIBLE : View.GONE);
         row.more.setContentDescription(title + "，更多操作");
         row.more.setOnClickListener(button -> options.accept(position));
         return view;

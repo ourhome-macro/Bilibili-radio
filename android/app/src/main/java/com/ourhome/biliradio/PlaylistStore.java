@@ -3,6 +3,7 @@ package com.ourhome.biliradio;
 import android.content.ContentValues;
 import android.content.Context;
 import android.database.Cursor;
+import android.database.DatabaseUtils;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 import android.database.sqlite.SQLiteStatement;
@@ -41,17 +42,26 @@ final class PlaylistStore extends SQLiteOpenHelper {
         throw new IllegalStateException("未知歌单数据库版本");
     }
 
-    Summary create(String name, List<PlaylistImport.Song> songs) throws InterruptedException {
+    Summary saveList(String name, List<PlaylistImport.Song> songs, Summary existing) throws InterruptedException {
         if (name.trim().isEmpty() || songs.isEmpty()) throw new IllegalArgumentException();
         SQLiteDatabase database = getWritableDatabase();
         database.beginTransaction();
         try (SQLiteStatement insert = database.compileStatement(
                 "INSERT INTO songs(playlist,position,title,artist) VALUES(?,?,?,?)")) {
-            ContentValues values = new ContentValues();
-            values.put("name", name.trim());
-            long id = database.insertOrThrow("playlists", null, values);
+            long id;
+            if (existing == null) {
+                ContentValues values = new ContentValues();
+                values.put("name", name.trim());
+                id = database.insertOrThrow("playlists", null, values);
+            } else {
+                id = existing.id();
+                if (DatabaseUtils.queryNumEntries(database, "songs", "playlist=?", new String[]{Long.toString(id)}) != existing.count()) {
+                    throw new ConcurrentModificationException();
+                }
+            }
             insert.bindLong(1, id);
-            int position = 0;
+            int position = existing == null ? 0 : existing.count();
+            if (position + songs.size() > PlaylistImport.MAX_SONGS) throw new IllegalArgumentException();
             for (PlaylistImport.Song song : songs) {
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
                 insert.bindLong(2, position++);
@@ -60,7 +70,7 @@ final class PlaylistStore extends SQLiteOpenHelper {
                 insert.executeInsert();
             }
             database.setTransactionSuccessful();
-            return new Summary(id, name.trim(), songs.size(), 0);
+            return new Summary(id, name.trim(), position, existing == null ? 0 : existing.matched());
         } finally {
             database.endTransaction();
         }
