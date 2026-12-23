@@ -105,7 +105,7 @@ jobs:
           bash ./gradlew --no-daemon -PversionName="$VERSION" -PversionCode="$((300 + GITHUB_RUN_NUMBER))" \
             testDebugUnitTest lintDebug assembleDebug assembleRelease
           test -s app/build/outputs/apk/release/app-release-unsigned.apk
-      - name: Launch on Android 15 and check shared video input
+      - name: Test Android 15 cold launch, sharing and playlist migration across restarts
         timeout-minutes: 10
         run: bash ../.github/scripts/smoke-android.sh
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6

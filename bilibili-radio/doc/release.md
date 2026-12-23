@@ -6,7 +6,7 @@
 
 1. 同步更新 `bilibili-player/src-tauri/tauri.conf.json`、`Cargo.toml` 和 `Cargo.lock` 中本程序的版本。运行 `python scripts/check_desktop_version.py --tag vX.Y.Z` 核对。带 `-alpha.N`、`-beta.N` 或 `-rc.N` 的版本作为预发布，不设为最新稳定版。
 2. 工作流使用相同的 Android `versionName`，`versionCode` 使用 `300 + GITHUB_RUN_NUMBER`，保证同一工作流后续构建递增。若更换工作流，需要确保编号大于已发布 APK。独立本地构建参数见 [Android 说明](../../android/README.md)。
-3. 等 Windows / Linux 自动测试、Windows 安装包及打包后端首次会话、Android 单元测试 / Lint / 发布构建全部通过后合并。Android 15 模拟器还会用调试包检查启动和接收分享文本，界面截图保存在 `android-smoke` 附件中，不使用真实账号。请勿设置任意 PR 自动通过或允许外部 PR 读取签名材料。
+3. 等 Windows / Linux 自动测试、Windows 安装包及打包后端首次会话、Android 单元测试 / Lint / 发布构建全部通过后合并。Android 15 模拟器还会用调试包检查冷启动、接收 B 站视频和歌单分享、文本歌单预览、保存与重启恢复，界面截图保存在 `android-smoke` 附件中，不使用真实账号。请勿设置任意 PR 自动通过或允许外部 PR 读取签名材料。
 
 ## 签名与校验
 

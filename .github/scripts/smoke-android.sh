@@ -58,4 +58,48 @@ check_screen() {
 check_screen home 'Bilibili Radio'
 adb shell am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT BV1Q541167Qg -n "$package/.MainActivity"
 check_screen shared 'BV1Q541167Qg'
+
+tap() {
+  python3 - "$out/$1.xml" "$2" <<'PY'
+import re, subprocess, sys, xml.etree.ElementTree as xml
+target = sys.argv[2]
+for node in xml.parse(sys.argv[1]).iter('node'):
+    if node.get('text') == target or node.get('class') == target:
+        left, top, right, bottom = map(int, re.findall(r'\d+', node.get('bounds')))
+        subprocess.run(['adb', 'shell', 'input', 'tap', str((left + right) // 2), str((top + bottom) // 2)], check=True)
+        break
+else:
+    sys.exit('Missing control: ' + target)
+PY
+}
+
+adb shell am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT 'https://music.163.com/playlist?id=90123' -n "$package/.MainActivity"
+check_screen cloud '导入歌单'
+grep -Fq 'playlist?id=90123' "$out/cloud.xml"
+adb shell am force-stop "$package"
+adb shell am start -W -n "$package/.MainActivity"
+check_screen restart 'Bilibili Radio'
+tap restart '歌单'
+check_screen lists '＋ 导入'
+tap lists '＋ 导入'
+check_screen input '读取并预览'
+tap input 'android.widget.EditText'
+adb shell input text Artist%s-%sMorning
+adb shell input keyevent KEYCODE_ENTER
+adb shell input text Singer%s-%sEvening
+if adb shell dumpsys input_method | grep -F 'mInputShown=true' > /dev/null; then
+  adb shell input keyevent KEYCODE_BACK
+fi
+check_screen filled 'Evening'
+tap filled '读取并预览'
+check_screen preview '确认创建本地歌单'
+grep -Fq 'Morning' "$out/preview.xml"
+grep -Fq 'Evening' "$out/preview.xml"
+tap preview '确认创建本地歌单'
+check_screen detail '已匹配 0 / 2'
+adb shell am force-stop "$package"
+adb shell am start -W -n "$package/.MainActivity"
+check_screen reopened 'Bilibili Radio'
+tap reopened '歌单'
+check_screen saved '已匹配 0 / 2'
 adb shell pidof "$package"
