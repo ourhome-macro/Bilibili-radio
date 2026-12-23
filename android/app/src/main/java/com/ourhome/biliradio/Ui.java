@@ -41,7 +41,6 @@ final class Ui {
     LinearLayout root() {
         WindowCompat.setDecorFitsSystemWindows(activity.getWindow(), false);
         LinearLayout root = column();
-        WindowCompat.getInsetsController(activity.getWindow(), root).setAppearanceLightNavigationBars(true);
         root.setBackgroundColor(PAPER);
         ViewCompat.setOnApplyWindowInsetsListener(root, (view, insets) -> {
             Insets edges = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
@@ -50,6 +49,7 @@ final class Ui {
             return insets;
         });
         activity.setContentView(root);
+        WindowCompat.getInsetsController(activity.getWindow(), root).setAppearanceLightNavigationBars(true);
         return root;
     }
 
