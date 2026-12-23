@@ -1,12 +1,13 @@
 # 文档索引
 
-当前交付形式是 Windows 桌面安装包，采用无代码签名、版本标签触发 GitHub Release。先阅读当前指南；历史设计记录用于追溯，不代表当前版本已实现全部设想。
+当前发布 Windows x64 安装包和签名 Android APK。先阅读当前指南；带日期的旧文档用于追溯，不代表现行功能或发布策略。
 
 ## 当前操作指南
 
 - [项目运行、构建和测试入口](../README.md)
 - [0.2.1 播放指针期限与元数据回收](metadata-retention-and-progress-0.2.1-2026-09-29.md)：24 小时续播、推荐候选写入控制及 14/30 天数据保留规则。
-- [GitHub Actions CI/CD 与版本发布](github-actions-desktop-ci-cd-2026-09-29.md)
+- [Android 手机端](../../android/README.md)
+- [GitHub Actions 双端 CI/CD 与版本发布](release.md)
 - [0.2.0 本机替换与正式发布](desktop-0.2.0-install-and-release-2026-09-29.md)
 - [曲目数量与推荐元数据写入排查](track-metadata-growth-analysis-2026-09-29.md)：解释 tracks 总量、个人数据与推荐候选的关系。
 - [桌面播放体验实现与验证（0.2.0）](desktop-playback-tray-implementation-2026-09-29.md)：续播、后台快捷键、托盘、双窗口位置、列表定位和单实例。

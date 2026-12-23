@@ -1,4 +1,4 @@
-name: Desktop CI and Release
+name: Windows and Android CI and Release
 
 on:
   pull_request:
@@ -12,8 +12,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: desktop-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  group: radio-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   PYTHON_VERSION: '3.12'
@@ -71,6 +71,44 @@ jobs:
         working-directory: bilibili-radio/bilibili-player
         run: npm test
 
+  android:
+    name: Android APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+          cache-dependency-path: |
+            android/**/*.gradle
+            android/gradle/wrapper/gradle-wrapper.properties
+      - name: Read shared release version
+        id: version
+        run: python3 ../bilibili-radio/scripts/check_desktop_version.py
+      - name: Install Android SDK packages
+        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Run unit tests, lint and assemble release without signing credentials
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          bash ./gradlew --no-daemon -PversionName="$VERSION" -PversionCode="$((300 + GITHUB_RUN_NUMBER))" \
+            testDebugUnitTest lintDebug assembleRelease
+          test -s app/build/outputs/apk/release/app-release-unsigned.apk
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: android-unsigned
+          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 7
+
   build:
     name: Windows installer
     needs: test
@@ -122,8 +160,7 @@ jobs:
       - name: Build Windows x64 NSIS installer and embedded Python backend
         working-directory: bilibili-radio/bilibili-player
         run: npm run desktop:build -- --ci --no-sign --bundles nsis -- --locked
-      # Geometry unit tests reuse the release dependencies built above.
-      - name: Test native window geometry
+      - name: Test native window behavior
         run: cargo test --release --locked --manifest-path bilibili-player/src-tauri/Cargo.toml
       - name: Smoke test packaged backend
         run: python scripts/smoke_desktop_backend.py py-radio/dist/bilibili-radio-backend.exe
@@ -150,26 +187,84 @@ jobs:
           retention-days: 14
 
   release:
-    name: Publish GitHub Release
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    name: Sign APK and publish GitHub Release
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    needs: [build, android]
+    concurrency: release-${{ needs.build.outputs.version }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: v${{ needs.build.outputs.version }}
+      VERSION: ${{ needs.build.outputs.version }}
     steps:
+      - name: Only publish new versions from main
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          status=$(gh api "repos/$GH_REPO/compare/$GITHUB_SHA...main" --jq .status)
+          [[ "$status" == identical || "$status" == ahead ]] || exit 1
+          if gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft > release-state.txt; then
+            if [[ $(cat release-state.txt) == false ]]; then
+              echo "$RELEASE_TAG already published; leaving its assets unchanged."
+              exit 0
+            fi
+          fi
+          existing=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$RELEASE_TAG" --jq ".[] | select(.ref == \"refs/tags/$RELEASE_TAG\") | .ref")
+          if [[ -n "$existing" ]]; then
+            [[ $(gh api "repos/$GH_REPO/commits/$RELEASE_TAG" --jq .sha) == "$GITHUB_SHA" ]] || exit 1
+          else
+            gh api --method POST "repos/$GH_REPO/git/refs" -f ref="refs/tags/$RELEASE_TAG" -f sha="$GITHUB_SHA" --silent
+          fi
+          echo 'publish=true' >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        if: steps.check.outputs.publish == 'true'
         with:
           name: windows-x64-installer
           path: release-assets
-      - name: Verify installer checksum
-        working-directory: release-assets
-        run: sha256sum --check SHA256SUMS.txt
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        if: steps.check.outputs.publish == 'true'
+        with:
+          name: android-unsigned
+          path: unsigned
+      - name: Prepare Android signing tools
+        if: steps.check.outputs.publish == 'true'
+        run: sdkmanager 'build-tools;35.0.0'
+      - name: Sign and verify APK, version, certificate and both checksums
+        if: steps.check.outputs.publish == 'true'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key="$RUNNER_TEMP/radio.p12"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "${ANDROID_KEYSTORE_BASE64:?Missing Android signing key}" | base64 -d > "$key"
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          apk="Bilibili.Radio_${VERSION}_android.apk"
+          "$tools/zipalign" -f -p 4 unsigned/app-release-unsigned.apk "$RUNNER_TEMP/aligned.apk"
+          "$tools/apksigner" sign --ks "$key" --ks-key-alias radio --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+            --v4-signing-enabled false --out "release-assets/$apk" "$RUNNER_TEMP/aligned.apk"
+          cd release-assets
+          "$tools/apksigner" verify --verbose --print-certs "$apk" | tee "$RUNNER_TEMP/certificate.txt"
+          fingerprint=$(awk '/^Signer #1 certificate SHA-256 digest:/{print $NF}' "$RUNNER_TEMP/certificate.txt")
+          [[ "$fingerprint" == 51d2ece6d5c81cc98d15e4a399910cd43018f0e9b995b60b0ae107b258c71a65 ]]
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
+          grep -F "package: name='com.ourhome.biliradio'" "$RUNNER_TEMP/badging.txt" | grep -F "versionName='$VERSION'"
+          sha256sum "$apk" >> SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+          jq --arg digest "$fingerprint" --argjson code "$((300 + GITHUB_RUN_NUMBER))" \
+            '.android = {signed: true, certificateSha256: $digest, versionCode: $code}' build-info.json > "$RUNNER_TEMP/info.json"
+          mv "$RUNNER_TEMP/info.json" build-info.json
       - name: Publish only after all assets have uploaded
+        if: steps.check.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_name }}
           IS_PRERELEASE: ${{ needs.build.outputs.prerelease }}
         shell: bash
         run: |
