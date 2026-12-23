@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+base=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+jar="$base/gradle/wrapper/gradle-wrapper.jar"
+if command -v sha256sum >/dev/null 2>&1; then
+    digest=$(sha256sum < "$jar")
+else
+    digest=$(shasum -a 256 < "$jar")
+fi
+if [ "${digest%% *}" != 2db75c40782f5e8ba1fc278a5574bab070adccb2d21ca5a6e5ed840888448046 ]; then
+    echo 'Invalid Gradle wrapper JAR checksum' >&2
+    exit 1
+fi
+exec "${JAVA_HOME:+$JAVA_HOME/bin/}java" -Dorg.gradle.appname=gradlew -classpath "$jar" org.gradle.wrapper.GradleWrapperMain "$@"
