@@ -40,6 +40,7 @@ struct BackendState {
     endpoint: Mutex<Option<String>>,
     child: Mutex<Option<Child>>,
     job: Mutex<Option<backend_job::BackendJob>>,
+    lyrics_update: Mutex<()>,
     lyrics_payload: Mutex<LyricsPayload>,
 }
 
@@ -118,6 +119,7 @@ impl BackendState {
             endpoint: Mutex::new(None),
             child: Mutex::new(None),
             job: Mutex::new(None),
+            lyrics_update: Mutex::new(()),
             lyrics_payload: Mutex::new(default_lyrics_payload()),
         }
     }
@@ -148,10 +150,11 @@ fn desktop_backend_endpoint(state: State<'_, BackendState>) -> Result<String, St
 }
 
 #[tauri::command]
-fn show_lyrics_window(
+async fn show_lyrics_window(
     app: tauri::AppHandle,
     state: State<'_, BackendState>,
 ) -> Result<LyricsWindowDebug, String> {
+    let _update = state.lyrics_update.lock().map_err(|err| err.to_string())?;
     let mut debug = LyricsWindowDebug::new("show_lyrics_window", Some(true), &app);
     log_desktop_lyrics_debug("received show_lyrics_window command");
 
@@ -174,10 +177,11 @@ fn show_lyrics_window(
 }
 
 #[tauri::command]
-fn hide_lyrics_window(
+async fn hide_lyrics_window(
     app: tauri::AppHandle,
     state: State<'_, BackendState>,
 ) -> Result<LyricsWindowDebug, String> {
+    let _update = state.lyrics_update.lock().map_err(|err| err.to_string())?;
     let mut debug = LyricsWindowDebug::new("hide_lyrics_window", Some(false), &app);
     log_desktop_lyrics_debug("received hide_lyrics_window command");
 
@@ -208,7 +212,7 @@ fn hide_lyrics_window(
 }
 
 #[tauri::command]
-fn set_lyrics_window_payload(
+async fn set_lyrics_window_payload(
     app: tauri::AppHandle,
     state: State<'_, BackendState>,
     enabled: bool,
@@ -218,6 +222,7 @@ fn set_lyrics_window_payload(
     title: String,
     is_playing: bool,
 ) -> Result<LyricsWindowDebug, String> {
+    let _update = state.lyrics_update.lock().map_err(|err| err.to_string())?;
     let mut debug = LyricsWindowDebug::new("set_lyrics_window_payload", Some(enabled), &app);
     log_desktop_lyrics_debug(&format!(
         "received set_lyrics_window_payload command enabled={enabled}"
@@ -231,15 +236,20 @@ fn set_lyrics_window_payload(
         title,
         is_playing,
     };
-    *state
-        .lyrics_payload
-        .lock()
-        .map_err(|_| "Lyrics payload lock is poisoned".to_string())? = payload.clone();
+    let previous = {
+        let mut current = state.lyrics_payload.lock().map_err(|err| err.to_string())?;
+        std::mem::replace(&mut *current, payload.clone())
+    };
 
     if enabled {
         let window = ensure_lyrics_window(&app, &mut debug)?;
-        resize_lyrics_window_for_font(&app, &window, payload.font_size, &mut debug);
-        reveal_lyrics_window(&app, &window, &mut debug)?;
+        let needs_show = !previous.enabled || debug.status_before.visible != Some(true);
+        if needs_show || previous.font_size != payload.font_size {
+            resize_lyrics_window_for_font(&app, &window, payload.font_size, &mut debug);
+        }
+        if needs_show {
+            reveal_lyrics_window(&app, &window, &mut debug)?;
+        }
     } else {
         record_text_step(&mut debug, "skip_reveal", true, "enabled=false");
     }
@@ -313,10 +323,8 @@ fn run_app(gate: startup_gate::StartupGate) -> tauri::Result<()> {
                 .lock()
                 .map_err(|_| "Backend job lock is poisoned".to_string())? = Some(job);
             desktop_controls::initialize(app.handle())?;
-            if let Some(window) = app.get_webview_window("main") {
-                window_geometry::restore(app.handle(), &window);
-            }
-            initialize_lyrics_window(app.handle());
+            let main_window = create_configured_window(app.handle(), "main")?;
+            window_geometry::restore(app.handle(), &main_window);
             app.state::<window_geometry::GeometryState>()
                 .ready
                 .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -338,13 +346,20 @@ fn run_app(gate: startup_gate::StartupGate) -> tauri::Result<()> {
                 .quitting
                 .load(std::sync::atomic::Ordering::SeqCst)
             {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                }
                 return;
             }
             match event {
                 WindowEvent::CloseRequested { api, .. } if window.label() == "main" => {
                     desktop_controls::trace(app, "main close requested");
                     api.prevent_close();
-                    desktop_controls::hide_main(app, window);
+                    if desktop_controls::preferences(app).close_to_tray {
+                        desktop_controls::hide_main(app, window);
+                    } else {
+                        desktop_controls::request_quit(app);
+                    }
                 }
                 WindowEvent::CloseRequested { api, .. }
                     if window.label() == LYRICS_WINDOW_LABEL =>
@@ -358,7 +373,9 @@ fn run_app(gate: startup_gate::StartupGate) -> tauri::Result<()> {
                 WindowEvent::Resized(_)
                     if window.label() == "main" && window.is_minimized().unwrap_or(false) =>
                 {
-                    desktop_controls::hide_main(app, window);
+                    if desktop_controls::preferences(app).minimize_to_tray {
+                        desktop_controls::hide_main(app, window);
+                    }
                 }
                 WindowEvent::Moved(_)
                 | WindowEvent::Resized(_)
@@ -376,6 +393,8 @@ fn run_app(gate: startup_gate::StartupGate) -> tauri::Result<()> {
             current_lyrics_window_payload,
             lyrics_window_debug_status,
             desktop_controls::finish_desktop_exit,
+            desktop_controls::desktop_preferences,
+            desktop_controls::quit_desktop,
             desktop_controls::desktop_control_status
         ])
         .build(tauri::generate_context!())?;
@@ -402,6 +421,19 @@ fn shutdown_backend(app: &tauri::AppHandle) {
     };
 }
 
+fn create_configured_window(app: &tauri::AppHandle, label: &str) -> Result<WebviewWindow, String> {
+    let config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|config| config.label == label)
+        .ok_or_else(|| format!("Missing window config: {label}"))?;
+    tauri::WebviewWindowBuilder::from_config(app, config)
+        .and_then(|builder| builder.build())
+        .map_err(|error| error.to_string())
+}
+
 fn ensure_lyrics_window(
     app: &tauri::AppHandle,
     debug: &mut LyricsWindowDebug,
@@ -412,15 +444,10 @@ fn ensure_lyrics_window(
         return Ok(window);
     }
 
-    record_text_step(
-        debug,
-        "get_existing_window",
-        false,
-        "configured desktop-lyrics window not found",
-    );
-    let message = "desktop-lyrics window is not available from Tauri config".to_string();
-    log_desktop_lyrics_debug(&message);
-    Err(message)
+    let window = create_configured_window(app, LYRICS_WINDOW_LABEL)?;
+    debug.created = true;
+    initialize_lyrics_window(app);
+    Ok(window)
 }
 
 fn initialize_lyrics_window(app: &tauri::AppHandle) {
@@ -788,6 +815,9 @@ fn write_startup_error(message: &str) {
 }
 
 fn log_desktop_lyrics_debug(message: &str) {
+    if env::var_os("BILIBILI_RADIO_LYRICS_DEBUG").is_none() {
+        return;
+    }
     let log_path = env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(env::temp_dir)
@@ -841,7 +871,7 @@ fn start_backend(
             return Err(error.into());
         }
     };
-    if let Err(error) = wait_for_ready(port, Duration::from_secs(25)) {
+    if let Err(error) = wait_for_ready(&mut child, port, Duration::from_secs(25)) {
         let _ = child.kill();
         let _ = child.wait();
         return Err(error.into());
@@ -932,24 +962,28 @@ fn choose_backend_port() -> std::io::Result<u16> {
 
 fn reserve_specific_loopback_port(port: u16) -> std::io::Result<u16> {
     let listener = TcpListener::bind(("127.0.0.1", port))?;
+    let port = listener.local_addr()?.port();
     drop(listener);
     Ok(port)
 }
 
-fn wait_for_ready(port: u16, timeout: Duration) -> Result<(), String> {
+fn wait_for_ready(child: &mut Child, port: u16, timeout: Duration) -> Result<(), String> {
     let started_at = Instant::now();
     while started_at.elapsed() < timeout {
+        if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+            return Err(format!("Backend exited before becoming ready: {status}"));
+        }
         if ready_probe(port) {
             return Ok(());
         }
-        thread::sleep(Duration::from_millis(250));
+        thread::sleep(Duration::from_millis(100));
     }
     Err(format!("Backend did not become ready on 127.0.0.1:{port}"))
 }
 
 fn ready_probe(port: u16) -> bool {
-    let address = format!("127.0.0.1:{port}");
-    let Ok(mut stream) = TcpStream::connect(address) else {
+    let address = ([127, 0, 0, 1], port).into();
+    let Ok(mut stream) = TcpStream::connect_timeout(&address, Duration::from_millis(150)) else {
         return false;
     };
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
@@ -957,10 +991,9 @@ fn ready_probe(port: u16) -> bool {
     if stream.write_all(request).is_err() {
         return false;
     }
-    let mut response = [0; 64];
-    let Ok(bytes_read) = stream.read(&mut response) else {
+    let mut response = [0; 12];
+    if stream.read_exact(&mut response).is_err() {
         return false;
-    };
-    let head = String::from_utf8_lossy(&response[..bytes_read]);
-    head.starts_with("HTTP/1.1 200") || head.starts_with("HTTP/1.0 200")
+    }
+    &response == b"HTTP/1.1 200" || &response == b"HTTP/1.0 200"
 }

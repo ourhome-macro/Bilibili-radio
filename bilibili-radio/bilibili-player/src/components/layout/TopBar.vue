@@ -45,8 +45,8 @@
       <button class="icon-btn theme-btn" :title="isDark ? '切换到浅色' : '切换到深色'" @click="ui.toggleTheme">
         <AppIcon :name="isDark ? 'sun' : 'moon'" :size="18" />
       </button>
-      <button class="icon-btn notification-btn" title="消息">
-        <AppIcon name="bell" :size="18" />
+      <button class="icon-btn" :class="{ selected: route.name === 'settings' }" title="设置" aria-label="设置" @click="router.push({ name: 'settings' })">
+        <AppIcon name="settings" :size="19" />
       </button>
       <button class="avatar" :title="biliAuthTitle" @click="openLogin">
         <img
@@ -59,7 +59,7 @@
         <span class="avatar-fallback">{{ auth.biliUser?.name || (auth.biliConnected ? 'B 站已连接' : '登录 B 站') }}</span>
       </button>
 
-      <div ref="accountRoot" class="account-root" @keydown.esc="accountOpen = false">
+      <div v-if="auth.appSession.oidcEnabled" ref="accountRoot" class="account-root" @keydown.esc="accountOpen = false">
         <button
           class="account-btn"
           :aria-expanded="accountOpen"
@@ -203,6 +203,11 @@ async function logoutApp() {
   border-radius: 50%;
   cursor: pointer;
   transition: background 160ms ease, color 160ms ease;
+}
+
+.icon-btn.selected {
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
 }
 
 .icon-btn:hover {
@@ -396,8 +401,7 @@ async function logoutApp() {
   }
 
   .nav-arrows,
-  .theme-btn,
-  .notification-btn {
+  .theme-btn {
     display: none;
   }
 

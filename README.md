@@ -1,10 +1,16 @@
 # Bilibili Radio
 
-**Bilibili Radio** 是一个面向 B 站音乐内容的桌面播放器。
+**Bilibili Radio** 是一个面向 B 站音乐内容的播放器，提供 Windows 桌面版和可独立使用的 Android 手机端。
 
 它可以将 B 站视频、多 P 视频、收藏夹和用户自建歌单统一整理成可播放的音乐曲目集合，并提供播放队列、我喜欢、UP 主主页、悬浮歌词和规则推荐等功能。
 
-构建与测试入口见 [项目说明](bilibili-radio/README.md)，当前配置与历史记录见 [文档索引](bilibili-radio/doc/README.md)。GitHub Actions 自动测试和验证 Windows 安装包；仅推送匹配版本的 `v*` 标签时发布无签名安装包到 Release。
+从 [最新发行版](https://github.com/ourhome-macro/Bilibili-radio/releases/latest) 下载：Windows x64 选 `setup.exe`，Android 8.0 及以上选 `android.apk`。Windows 安装包未签名；APK 使用固定发布证书。两端的曲库、登录状态和设置分开保存。
+
+手机端不依赖电脑或自建后端。可以直接分享 B 站视频链接、粘贴 BV 号或搜索。点击账号入口，在手机上的 B 站官方网页完成登录，无需另一台设备扫码。可用登录方式以官方页面为准。详见 [Android 使用与构建](android/README.md)。
+
+手机端「歌单」→「＋ 导入」支持酷狗概念版、酷狗音乐和网易云音乐的公开歌单分享，也可选择 TXT、CSV、JSON 曲目清单。导入前可核对数量，原曲名和歌手按顺序保存在本机；再分批匹配 B 站视频或手动选版本。部分酷狗分享页只展示预览，需用完整清单补全。不会复制第三方音频或会员权限。
+
+以下功能说明以 Windows 版为主。详情见 [桌面版说明](bilibili-radio/README.md)、[文档索引](bilibili-radio/doc/README.md) 和 [双端自动发布流程](bilibili-radio/doc/release.md)。
 
 ## Features
 
@@ -13,7 +19,8 @@
 * 支持播放队列、我喜欢、最近播放
 * 自动保存每集播放进度，重新打开后续播；上一首点击一次即切换
 * 后台及托盘快捷键：Ctrl+Alt+Space 播放/暂停，Ctrl+Alt+←/→ 切歌
-* 最小化及关闭进入托盘，托盘菜单退出；重复启动唤起同一个实例
+* 右上角设置可分别选择关闭和最小化行为；默认关闭退出、最小化留在任务栏。重复启动会唤起已有窗口
+* 自动记住本机音量和静音状态；内嵌服务就绪后再打开播放器，歌词窗按需加载
 * 记住主窗口和悬浮歌词的位置，播放队列与歌单可定位当前曲目
 * 支持本地歌单 / Track Collection 管理
 * 支持 B 站收藏夹浏览与搜索
@@ -88,9 +95,6 @@ Queue      -> Track[]
 ```
 
 从而避免针对单 P、多 P、收藏夹等来源分别维护不同的播放逻辑。
-
-## Recommendation
-
 
 ## Player
 
@@ -207,34 +211,29 @@ UP 主页面只保留与播放器内容浏览相关的信息，不尝试复刻�
 
 ## Development
 
-### 安装依赖
+### Windows 前端与桌面打包
 
 ```bash
-npm install
-```
-
-### Frontend Type Check
-
-```bash
-npm run type-check
-```
-
-### Build Frontend
-
-```bash
+cd bilibili-radio/bilibili-player
+npm ci
+npm test
 npm run build
+npm run desktop:build -- --ci --no-sign --bundles nsis -- --locked
 ```
 
 ### Run Backend Tests
 
 ```bash
-python -m unittest discover -s tests
+cd bilibili-radio
+python -m pip install -r py-radio/requirements.txt
+python scripts/run_backend_tests.py
 ```
 
-### Build Desktop App
+### Android
 
 ```bash
-npm run desktop:build
+cd android
+./gradlew testDebugUnitTest lintDebug assembleDebug
 ```
 
 ## 技术栈
@@ -248,7 +247,6 @@ npm run desktop:build
 * SQLite
 
 ## Notes
-* release里有安装包。
 * Bilibili Radio 仅用于个人音乐播放与内容整理。
 * 音频流和视频信息来自 B 站接口返回结果。
 * Dolby 和 Hi-Res 只有在接口实际返回对应音频流时才可用。

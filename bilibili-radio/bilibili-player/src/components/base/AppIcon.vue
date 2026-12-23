@@ -88,7 +88,7 @@ const ICONS: Record<string, IconDef> = {
     paths: ['M12 2v2', 'M12 20v2', 'M4.9 4.9l1.4 1.4', 'M17.7 17.7l1.4 1.4', 'M2 12h2', 'M20 12h2', 'M4.9 19.1l1.4-1.4', 'M17.7 6.3l1.4-1.4'],
     circles: [{ cx: 12, cy: 12, r: 4 }],
   },
-  bell: { paths: ['M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9', 'M13.7 21a2 2 0 0 1-3.4 0'] },
+  settings: { paths: ['M3 6h3m4 0h11M3 12h11m4 0h3M3 18h5m4 0h9'], circles: [{ cx: 8, cy: 6, r: 2 }, { cx: 16, cy: 12, r: 2 }, { cx: 10, cy: 18, r: 2 }] },
   shuffle: { paths: ['M16 4h4v4', 'M4 20 20 4', 'M16 20h4v-4', 'M4 4l5 5', 'M14 14l6 6'] },
   repeat: { paths: ['M17 2l4 4-4 4', 'M3 12v-2a4 4 0 0 1 4-4h14', 'M7 22l-4-4 4-4', 'M21 12v2a4 4 0 0 1-4 4H3'] },
   'repeat-one': { paths: ['M17 2l4 4-4 4', 'M3 12v-2a4 4 0 0 1 4-4h14', 'M7 22l-4-4 4-4', 'M21 12v2a4 4 0 0 1-4 4H3', 'M11 15v-4l-1 1'] },

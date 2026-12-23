@@ -19,7 +19,7 @@
         :index="i"
         :is-current="isCurrent(t)"
         :is-playing="isPlaying && isCurrent(t)"
-        :is-liked="library.isLiked(t.bvid)"
+        :is-liked="library.isTrackLiked(t)"
         removable
         @play="player.playTrack(t)"
         @like="library.toggleLike(t)"

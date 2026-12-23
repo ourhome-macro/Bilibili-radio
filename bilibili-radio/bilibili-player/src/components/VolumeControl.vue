@@ -2,7 +2,8 @@
   <div class="volume-control">
     <button
       class="volume-btn"
-      :title="isMuted ? '取消静音' : '静音'"
+      :title="isMuted || volume === 0 ? '取消静音' : '静音'"
+      :aria-pressed="isMuted || volume === 0"
       @click="toggleMute"
     >
       <AppIcon :name="volumeIcon" :size="18" />
@@ -14,6 +15,8 @@
         min="0"
         max="100"
         :value="volumePercent"
+        :title="`音量 ${volumePercent}%`"
+        :aria-valuetext="`${volumePercent}%`"
         @input="handleVolumeChange"
         class="volume-slider"
         :style="{ '--fill': `${volumePercent}%` }"
@@ -85,7 +88,7 @@ function handleVolumeChange(event: Event) {
   width: 100%;
   height: 4px;
   border-radius: 4px;
-  outline: none;
+  outline-offset: 5px;
   cursor: pointer;
   background: linear-gradient(
     to right,

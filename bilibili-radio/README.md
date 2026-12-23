@@ -6,10 +6,13 @@
 
 0.2.1 将续播位置保留期设为最后实际播放后的 24 小时，暂停和重新打开软件不延长期限；推荐只保存选中结果，后台自动回收过期展示记录和无关联元数据。收藏、歌单、队列与收听统计保留，见 [生命周期与验证说明](doc/metadata-retention-and-progress-0.2.1-2026-09-29.md)。
 
+0.3.0 在本地服务就绪后才创建主窗口。即使首选端口被占用，也从桌面程序取得实际地址；短时连接失败自动重试。歌词窗口首次打开时才加载。音量和静音保存在当前设备，切歌、重启、同步音质和倍速均不会重置它们。
+
 ## 桌面操作
 
 - `Ctrl+Alt+Space`：播放/暂停；`Ctrl+Alt+←`：上一曲；`Ctrl+Alt+→`：下一曲，后台或托盘中均可用。
-- 最小化和关闭主窗口都会进入托盘。双击托盘图标恢复，右键菜单选择“退出”才完全退出。
+- 点右上角滑杆图标进入“设置”。默认关闭主窗口保存进度并退出，最小化留在任务栏；两项均可独立改为“收进托盘”。双击托盘图标恢复，托盘菜单“退出”或设置页“退出播放器”始终彻底退出。
+- 拖动音量滑块到非零值会解除静音；音量为零时点扬声器可恢复声音。多 P 视频按分集显示喜欢状态，批量加入队列会去重。
 - 播放队列打开时定位当前曲目；队列和歌单中的“定位当前播放”按钮可随时找回当前项。
 - 主窗口和歌词窗口分别记住位置；重新启动恢复队列及进度，点击播放后续播。
 
@@ -17,9 +20,7 @@
 
 安装包通过 [GitHub Releases](https://github.com/ourhome-macro/Bilibili-radio/releases) 分发。当前采用无代码签名的 Windows x64 NSIS 安装包，Windows 可能显示未知发布者或 SmartScreen 提示。
 
-当前正式版：[v0.2.1](https://github.com/ourhome-macro/Bilibili-radio/releases/tag/v0.2.1)。发布与本机升级记录见 [0.2.1 交付记录](doc/metadata-retention-and-progress-0.2.1-2026-09-29.md)。
-
-GitHub Actions 在提交和 PR 时执行自动测试与构建验证；只在推送与桌面版本一致的 `v*` 标签时发布 Release，没有定时发布。详见 [CI/CD 说明](doc/github-actions-desktop-ci-cd-2026-09-29.md)。
+[最新正式版](https://github.com/ourhome-macro/Bilibili-radio/releases/latest) 同时提供 Windows 安装包和 Android APK。新版本合并到 `main` 并通过两端验证后自动发布，不覆盖已发布版本。详见 [CI/CD 说明](doc/release.md)。
 
 ## 源码结构
 
