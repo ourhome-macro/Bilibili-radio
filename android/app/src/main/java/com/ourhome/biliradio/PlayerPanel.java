@@ -122,6 +122,29 @@ final class PlayerPanel {
         speed.setTextSize(13);
         buttons.addView(speed, Ui.stretch());
         view.addView(buttons);
+        if (activity.getResources().getConfiguration().screenHeightDp < 540
+                && activity.getResources().getConfiguration().screenWidthDp < 540) {
+            Button expand = ui.button("展开", Ui.RED, Ui.BLUSH, () -> {});
+            ui.pad(expand, 4, 0);
+            expand.setTextSize(12);
+            top.addView(expand, ui.dp(44), ui.dp(42));
+            Runnable toggle = () -> {
+                boolean compact = buttons.getVisibility() == View.VISIBLE;
+                if (compact) {
+                    buttons.removeView(play);
+                    top.addView(play, 2, new LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)));
+                } else {
+                    top.removeView(play);
+                    buttons.addView(play, 2, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
+                }
+                for (View control : new View[]{buttons, progress, quality, like}) {
+                    control.setVisibility(compact ? View.GONE : View.VISIBLE);
+                }
+                expand.setText(compact ? "展开" : "收起");
+            };
+            expand.setOnClickListener(button -> toggle.run());
+            toggle.run();
+        }
     }
 
     void setOwnerAction(Consumer<Track> action) {

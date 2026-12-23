@@ -63,6 +63,7 @@ public final class PlaylistActivity extends Activity {
         boolean more;
         boolean autoMatch = true;
         boolean extending;
+        long openPlaylist;
         final List<BiliData.Video> videos = new ArrayList<>();
         List<Track> parts = Collections.emptyList();
     }
@@ -124,6 +125,7 @@ public final class PlaylistActivity extends Activity {
             state = retained;
         } else {
             state = new State();
+            state.openPlaylist = getIntent().getLongExtra(PlaylistMatchService.PLAYLIST, 0);
             String shared = getIntent().getStringExtra(Intent.EXTRA_TEXT);
             if (shared != null || (saved != null && saved.getBoolean("picking"))) {
                 state.draft = shared == null ? "" : shared;
@@ -360,6 +362,16 @@ public final class PlaylistActivity extends Activity {
         task(disk, "读取本地歌单…", store::lists, lists -> {
             state.lists = lists;
             state.extending = false;
+            long open = state.openPlaylist;
+            state.openPlaylist = 0;
+            if (open > 0) {
+                for (PlaylistStore.Summary playlist : lists) {
+                    if (playlist.id() == open) {
+                        detail(playlist);
+                        return;
+                    }
+                }
+            }
             state.preview = null;
             state.entries = Collections.emptyList();
             state.videos.clear();

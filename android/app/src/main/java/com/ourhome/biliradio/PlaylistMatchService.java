@@ -13,6 +13,8 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
 
+import androidx.media3.common.util.UnstableApi;
+
 import java.io.IOException;
 import java.util.ConcurrentModificationException;
 import java.util.LinkedHashSet;
@@ -22,6 +24,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
+@UnstableApi
 public final class PlaylistMatchService extends Service {
     static final String PLAYLIST = "playlist";
     static final String CHANNEL = "playlist_matching";
@@ -147,8 +150,10 @@ public final class PlaylistMatchService extends Service {
         Notification notification() {
             Intent pause = new Intent(PlaylistMatchService.this, PlaylistMatchService.class).setAction(PAUSE).putExtra(PLAYLIST, id);
             PendingIntent action = PendingIntent.getService(PlaylistMatchService.this, Long.hashCode(id), pause, PendingIntent.FLAG_IMMUTABLE);
+            Intent open = new Intent(PlaylistMatchService.this, PlaylistActivity.class).putExtra(PLAYLIST, id);
+            PendingIntent content = PendingIntent.getActivity(PlaylistMatchService.this, Long.hashCode(id), open, PendingIntent.FLAG_IMMUTABLE);
             Notification.Builder builder = new Notification.Builder(PlaylistMatchService.this, CHANNEL).setSmallIcon(R.drawable.radio_mono)
-                    .setContentTitle("Bilibili Radio · 歌单匹配").setContentText(progress).setOnlyAlertOnce(true)
+                    .setContentTitle("Bilibili Radio · 歌单匹配").setContentIntent(content).setContentText(progress).setOnlyAlertOnce(true)
                     .setOngoing(true).addAction(new Notification.Action.Builder(null, "暂停", action).build());
             if (Build.VERSION.SDK_INT >= 31) builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
             return builder.build();

@@ -43,8 +43,16 @@ previous="$RUNNER_TEMP/previous.apk"
 curl --fail --location --retry 3 --silent --show-error --max-time 75 \
   'https://github.com/ourhome-macro/Bilibili-radio/releases/download/v0.3.0/Bilibili.Radio_0.3.0_android.apk' -o "$previous"
 echo "4c346c7c39b9401daf712452adf3014f93d95c27f0a90497fbb9fc3be91ccf93  $previous" | sha256sum --check
-"$tools/apksigner" sign --ks "$ANDROID_USER_HOME/debug.keystore" --ks-key-alias androiddebugkey \
-  --ks-pass pass:android --v4-signing-enabled false --out "$RUNNER_TEMP/previous-debug.apk" "$previous"
+test_key="$RUNNER_TEMP/radio-smoke.p12"
+keytool -genkeypair -alias smoke -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=Radio Emulator' \
+  -keystore "$test_key" -storetype PKCS12 -storepass android -keypass android -noprompt
+test_sign() {
+  "$tools/apksigner" sign --ks "$test_key" --ks-key-alias smoke --ks-pass pass:android \
+    --v4-signing-enabled false --out "$RUNNER_TEMP/$2" "$1"
+}
+test_sign "$previous" previous-debug.apk
+test_sign app/build/outputs/apk/debug/app-debug.apk current-debug.apk
+test_sign app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk checks.apk
 adb install "$RUNNER_TEMP/previous-debug.apk"
 adb shell am start -W -n "$package/.MainActivity"
 
@@ -92,7 +100,7 @@ check_screen oldpreview '确认创建本地歌单'
 tap oldpreview '确认创建本地歌单'
 check_screen olddetail '已匹配 0 / 1'
 adb shell am force-stop "$package"
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb install -r "$RUNNER_TEMP/current-debug.apk"
 adb shell pm grant "$package" android.permission.POST_NOTIFICATIONS
 adb shell am start -W -n "$package/.MainActivity"
 check_screen home 'Bilibili Radio'
@@ -145,6 +153,6 @@ check_screen saved '已匹配 0 / 2'
 grep -Fq '已匹配 0 / 1' "$out/saved.xml"
 adb shell pidof "$package"
 adb shell am force-stop "$package"
-adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb install -r "$RUNNER_TEMP/checks.apk"
 timeout 90 adb shell am instrument -w "$package.test/$package.RadioDeviceChecks" | tee "$out/device-checks.txt"
 grep -Fq 'RADIO_DEVICE_CHECKS_OK' "$out/device-checks.txt"

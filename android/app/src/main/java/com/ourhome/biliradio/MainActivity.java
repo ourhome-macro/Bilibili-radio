@@ -166,7 +166,7 @@ public final class MainActivity extends Activity implements Player.Listener {
         panel.setOwnerAction(this::openOwner);
         LinearLayout.LayoutParams panelParams = new LinearLayout.LayoutParams(Ui.FILL, Ui.WRAP);
         if (getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE
-                && getResources().getConfiguration().screenWidthDp >= 580) {
+                && getResources().getConfiguration().screenWidthDp >= 540) {
             root.setOrientation(LinearLayout.HORIZONTAL);
             body.setLayoutParams(new LinearLayout.LayoutParams(0, Ui.FILL, 1));
             panelParams.width = ui.dp(Math.min(320, getResources().getConfiguration().screenWidthDp / 2 - 22));
@@ -197,7 +197,7 @@ public final class MainActivity extends Activity implements Player.Listener {
         ui.pad(playlists, 9, 4);
         brand.addView(playlists);
         account = ui.button("登录", Ui.RED, Ui.BLUSH, this::accountMenu);
-        account.setMaxWidth(ui.dp(78));
+        account.setMaxWidth(ui.dp(getResources().getConfiguration().screenWidthDp < 360 ? 60 : 78));
         ui.pad(account, 10, 4);
         brand.addView(account);
         ImageView preferences = new ImageView(this);
@@ -319,6 +319,12 @@ public final class MainActivity extends Activity implements Player.Listener {
     @Override
     public void onEvents(Player player, Player.Events events) {
         panel.refresh();
+        if (player.isPlaying() && events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_IS_PLAYING_CHANGED)
+                && !loading && browser.tab == Tab.SEARCH && browser.keyword.isEmpty() && browser.up == null && browser.parts == null) {
+            int position = message.getScrollY();
+            home();
+            message.scrollTo(0, position);
+        }
         if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_TIMELINE_CHANGED,
                 Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_POSITION_DISCONTINUITY)) refreshLocal();
     }
@@ -455,7 +461,14 @@ public final class MainActivity extends Activity implements Player.Listener {
 
     private void showVideo(BiliData.VideoRef ref) {
         int previous = list.getFirstVisiblePosition();
+        int top = list.getChildCount() == 0 ? 0 : list.getChildAt(0).getTop();
         load(() -> BiliApi.parts(ref.bvid()), parts -> {
+            if (browser.up != null && parts.size() == 1 && service != null) {
+                render();
+                list.setSelectionFromTop(previous, top);
+                service.playTrack(parts.get(0));
+                return;
+            }
             browser.returnPosition = previous;
             browser.parts = parts;
             render();
@@ -523,6 +536,20 @@ public final class MainActivity extends Activity implements Player.Listener {
                 : new UpPage(profile, old.originParts, old.originPosition, old.originReturn);
         browser.parts = null;
         browser.up = page;
+        if (!BiliApi.hasSession()) {
+            if (profile.name().isEmpty()) {
+                load(() -> BiliApi.profile(profile.mid()), detail -> {
+                    if (detail != null) page.profile = detail;
+                    page.switchSource();
+                    loadPosts(page);
+                }, this::nextPage, message -> {
+                    page.error = message;
+                    render();
+                });
+                return;
+            }
+            page.switchSource();
+        }
         workers.execute(() -> {
             try {
                 UpProfile detail = BiliApi.profile(profile.mid());
@@ -614,12 +641,13 @@ public final class MainActivity extends Activity implements Player.Listener {
         ui.pad(bookmark, 10, 4);
         identity.addView(bookmark);
         card.addView(identity);
-        if (profile.fans() >= 0 || profile.archives() >= 0) {
+        boolean compact = getResources().getConfiguration().screenHeightDp < 540;
+        if (!compact && (profile.fans() >= 0 || profile.archives() >= 0)) {
             TextView stats = ui.text(profile.totals(), 13, Ui.INK, true);
             stats.setPadding(0, ui.dp(8), 0, 0);
             card.addView(stats);
         }
-        if (!profile.sign().trim().isEmpty() && getResources().getConfiguration().screenHeightDp >= 540) {
+        if (!profile.sign().trim().isEmpty() && !compact) {
             TextView sign = ui.text(profile.sign().trim(), 13, Ui.MUTED, false);
             sign.setPadding(0, ui.dp(4), 0, 0);
             sign.setOnClickListener(view -> new AlertDialog.Builder(this).setTitle(profile.label()).setMessage(profile.sign())
@@ -893,7 +921,9 @@ public final class MainActivity extends Activity implements Player.Listener {
     }
 
     private void backButton() {
-        heading.addView(ui.button("‹ 返回", Ui.MUTED, Ui.PAPER, this::onBackPressed));
+        Button back = ui.button("‹ 返回", Ui.MUTED, Ui.PAPER, this::onBackPressed);
+        ui.pad(back, 6, 4);
+        heading.addView(back);
     }
 
     private void tracks(List<Track> tracks, String name) {
