@@ -170,10 +170,12 @@ public final class MainActivity extends Activity implements Player.Listener {
         logo.setImageResource(R.drawable.radio);
         brand.addView(logo, ui.dp(37), ui.dp(37));
         TextView name = ui.text("Bilibili Radio", 22, Ui.INK, true);
-        ui.pad(name, 10, 0);
+        name.setAutoSizeTextTypeUniformWithConfiguration(13, 22, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
+        ui.pad(name, 6, 0);
         brand.addView(name, Ui.stretch());
+        brand.addView(ui.button("歌单", Ui.INK, Ui.PAPER, () -> openPlaylists(null)));
         account = ui.button("登录", Ui.RED, Ui.BLUSH, this::accountMenu);
-        account.setMaxWidth(ui.dp(112));
+        account.setMaxWidth(ui.dp(88));
         brand.addView(account);
         body.addView(brand);
         LinearLayout search = ui.row();
@@ -226,11 +228,26 @@ public final class MainActivity extends Activity implements Player.Listener {
 
     private void acceptShare(Intent intent) {
         if (!Intent.ACTION_SEND.equals(intent.getAction()) || !"text/plain".equals(intent.getType())) return;
-        String text = intent.getStringExtra(Intent.EXTRA_TEXT);
+        CharSequence shared = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+        String text = shared == null ? null : shared.toString();
         if (text == null || text.isEmpty()) return;
+        if (PlaylistImport.isShare(text)) {
+            openPlaylists(text);
+            return;
+        }
         switchTo(Tab.SEARCH);
         query.setText(text.substring(0, Math.min(4096, text.length())));
         toast("已填入分享内容，点搜索打开");
+    }
+
+    private void openPlaylists(String shared) {
+        dismissKeyboard();
+        request++;
+        if (loading) {
+            loading = false;
+            render();
+        }
+        startActivity(new Intent(this, PlaylistActivity.class).putExtra(Intent.EXTRA_TEXT, shared));
     }
 
     @Override
@@ -320,6 +337,10 @@ public final class MainActivity extends Activity implements Player.Listener {
         String text = query.getText().toString().trim();
         if (text.isEmpty()) {
             toast("请输入关键词或 BV 号");
+            return;
+        }
+        if (PlaylistImport.isShare(text)) {
+            openPlaylists(text);
             return;
         }
         switchTo(Tab.SEARCH);
